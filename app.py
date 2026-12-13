@@ -14,13 +14,74 @@ st.set_page_config(
     layout="wide"
 )
 
-# --- STILE EDITORIALE PERSONALIZZATO ---
+# --- STILE EDITORIALE PERSONALIZZATO AD ALTO CONTRASTO ---
 st.markdown("""
 <style>
+    /* Sfondo principale e testo base */
     .stApp {
-        background-color: #F8F7F4;
-        color: #111111;
+        background-color: #F8F7F4 !important;
+        color: #111111 !important;
     }
+    
+    /* Etichette di tutti gli input, selectbox, tab e testi generali */
+    label, p, span, div, .stMarkdown, .stSelectbox label, .stTextInput label, .stNumberInput label, .stTextArea label {
+        color: #111111 !important;
+    }
+
+    /* Menu a tendina (Selectbox e Multiselect) chiusi e aperti */
+    div[data-baseweb="select"] > div {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #999999 !important;
+    }
+    div[data-baseweb="select"] span {
+        color: #111111 !important;
+    }
+    ul[role="listbox"] {
+        background-color: #FFFFFF !important;
+    }
+    ul[role="listbox"] li {
+        color: #111111 !important;
+        background-color: #FFFFFF !important;
+    }
+    ul[role="listbox"] li:hover {
+        background-color: #ECEAE4 !important;
+        color: #000000 !important;
+    }
+
+    /* Campi di testo, numerici e textarea */
+    input, textarea {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #999999 !important;
+    }
+
+    /* Schede (Tabs) */
+    button[data-baseweb="tab"] {
+        color: #111111 !important;
+        font-weight: 600 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #9E2A2B !important;
+        border-bottom-color: #9E2A2B !important;
+    }
+
+    /* Pulsanti */
+    button[kind="primary"] {
+        background-color: #9E2A2B !important;
+        color: #FFFFFF !important;
+        border: none !important;
+    }
+    button[kind="primary"] p, button[kind="primary"] span {
+        color: #FFFFFF !important;
+    }
+    button[kind="secondary"] {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #111111 !important;
+    }
+
+    /* Intestazione collezione */
     .header-box {
         border-bottom: 2px solid #111111;
         padding-bottom: 10px;
@@ -32,14 +93,16 @@ st.markdown("""
         letter-spacing: -0.5px;
         margin: 0;
         line-height: 1.1;
-        color: #111111;
+        color: #111111 !important;
     }
     .header-sub {
         font-size: 1.05rem;
         font-style: italic;
-        color: #9E2A2B;
+        color: #9E2A2B !important;
         margin-top: 4px;
     }
+
+    /* Card coda di sessione */
     .session-card {
         background-color: #FFFFFF;
         border: 1px solid #DCDAD3;
@@ -47,6 +110,7 @@ st.markdown("""
         padding: 10px 12px;
         border-radius: 4px;
         margin-bottom: 8px;
+        color: #111111 !important;
     }
 </style>
 """, unsafe_allow_html=True)
