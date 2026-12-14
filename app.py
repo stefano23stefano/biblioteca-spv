@@ -470,4 +470,4 @@ with tab_scan:
 
                     r2_a, r2_b, r2_c = st.columns([2, 2, 1])
                     autore = r2_a.text_input("Autore", value=libro.get("autore", ""))
-                    editore = r2_b.text_input("Editore", value=libro.
+                    editore = r2_b.text_input("Editore", value=libro.get("editore", ""))
