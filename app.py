@@ -230,4 +230,4 @@ def cerca_libro_da_isbn(isbn: str):
 
     # 2. Fallback OpenLibrary API
     try:
-        res_ol = requests.
+        res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_pulito}&format=json&jscmd=data", timeout=6)
