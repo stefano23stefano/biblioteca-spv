@@ -272,3 +272,175 @@ with tab_scan:
                 def_s = libro.get("sotto_categoria") if libro.get("sotto_categoria") in sotto_list else sotto_list[0]
                 sotto_sel = mc2.selectbox("Sotto-categoria *", options=sotto_list, index=sotto_list.index(def_s))
                 cod_prop = libro.get("codice_collocazione") or calcola_prossimo_codice(macro_sel, sotto_sel)
+
+                with st.form("form_salva_volume"):
+                    r1a, r1b = st.columns([2, 1])
+                    titolo = r1a.text_input("Titolo *", value=libro.get("titolo", ""))
+                    cod_col = r1b.text_input("Codice Collocazione *", value=cod_prop)
+                    r2a, r2b, r2c = st.columns([2, 2, 1])
+                    autore = r2a.text_input("Autore", value=libro.get("autore", ""))
+                    editore = r2b.text_input("Editore", value=libro.get("editore", ""))
+                    anno = r2c.text_input("Anno", value=str(libro.get("anno", "")))
+                    r3a, r3b, r3c = st.columns([1, 1, 1])
+                    prezzo = r3a.number_input("Prezzo (€)", min_value=0.0, step=0.50, value=float(libro.get("prezzo", 0.0)), format="%.2f")
+                    def_st = libro.get("stato_lettura") if libro.get("stato_lettura") in STATI_LETTURA else "Da leggere"
+                    stato_let = r3b.selectbox("Stato lettura", options=STATI_LETTURA, index=STATI_LETTURA.index(def_st))
+                    scaffale = r3c.text_input("Scaffale", value=libro.get("scaffale", ""), placeholder="Es. Studio A2")
+                    isbn_val = st.text_input("ISBN (opzionale)", value=libro.get("isbn", ""))
+                    note = st.text_area("Note di lettura", value=libro.get("note_lettura", ""), height=80)
+
+                    if st.form_submit_button("💾 Salva in Archivio", type="primary", use_container_width=True):
+                        if not titolo.strip() or not cod_col.strip():
+                            st.error("Titolo e Codice Collocazione obbligatori.")
+                        else:
+                            rec = {"codice_collocazione": cod_col.strip().upper(), "isbn": isbn_val.strip() or None, "titolo": titolo.strip(), "autore": autore.strip(), "editore": editore.strip(), "anno": anno.strip(), "pagine": int(libro.get("pagine") or 0), "macro_categoria": macro_sel, "sotto_categoria": sotto_sel, "prezzo_copertina": prezzo, "stato_lettura": stato_let, "scaffale": scaffale.strip(), "note_lettura": note.strip(), "copertina_url": libro.get("copertina_url", ""), "etichetta_stampata": False}
+                            try:
+                                if libro.get("id"):
+                                    supabase.table("biblioteca").update(rec).eq("id", libro["id"]).execute()
+                                else:
+                                    supabase.table("biblioteca").insert(rec).execute()
+                                st.session_state.coda_sessione = [rec] + [x for x in st.session_state.coda_sessione if x["codice_collocazione"] != rec["codice_collocazione"]]
+                                st.session_state.libro_corrente = None
+                                st.session_state.messaggio_ricerca = ""
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Errore salvataggio: {e}")
+        else:
+            st.info("Spara un **ISBN** con il lettore, cerca **Titolo/Autore** nella barra in alto, oppure apri una **Scheda Vuota**.")
+
+    with col_dx:
+        st.subheader("Coda di Sessione")
+        if not st.session_state.coda_sessione:
+            st.caption("Nessun volume registrato in questa sessione.")
+        else:
+            for item in st.session_state.coda_sessione[:10]:
+                st.markdown(f'<div class="session-card"><strong>{item["codice_collocazione"]}</strong> · <small>{item["sotto_categoria"]}</small><br><span>{item["titolo"]}</span><br><small style="color:#555;">{item["autore"]} — € {item["prezzo_copertina"]:.2f}</small></div>', unsafe_allow_html=True)
+
+with tab_etichette:
+    st.subheader("Centro Stampa Etichette Termiche (50 × 30 mm)")
+    df_et = pd.DataFrame(supabase.table("biblioteca").select("*").order("created_at", desc=True).execute().data)
+    if df_et.empty:
+        st.info("Nessun volume presente in archivio.")
+    else:
+        cf1, cf2, cf3 = st.columns([1, 1, 2])
+        solo_non_stampate = cf1.checkbox("Solo da stampare", value=True)
+        tipo_cod = cf2.radio("Formato codice:", options=["Codice a Barre", "QR Code"], horizontal=True)
+        df_filt = df_et[~df_et["etichetta_stampata"]] if solo_non_stampate else df_et
+
+        if df_filt.empty:
+            st.success("Tutte le etichette risultano già stampate.")
+        else:
+            df_filt = df_filt.copy()
+            df_filt["label_sel"] = df_filt["codice_collocazione"] + " | " + df_filt["sotto_categoria"] + " — " + df_filt["titolo"]
+            opzioni = df_filt["label_sel"].tolist()
+            selezionati = cf3.multiselect("Volumi da stampare:", options=opzioni, default=opzioni)
+
+            if selezionati:
+                righe_st = df_filt[df_filt["label_sel"].isin(selezionati)]
+                if st.button("✅ Segna selezionate come GIÀ STAMPATE"):
+                    supabase.table("biblioteca").update({"etichetta_stampata": True}).in_("id", righe_st["id"].tolist()).execute()
+                    st.rerun()
+
+                cards = []
+                for _, row in righe_st.iterrows():
+                    cod = row["codice_collocazione"]
+                    cat_b = f"{row['macro_categoria']} / {row['sotto_categoria']}".upper()
+                    aut = row["autore"] or ""
+                    aut_s = (aut[:28] + "..") if len(aut) > 30 else aut
+                    tit = row["titolo"] or ""
+                    tit_s = (tit[:48] + "..") if len(tit) > 50 else tit
+                    prz_s = f"€{float(row['prezzo_copertina']):.2f}" if row["prezzo_copertina"] else ""
+                    meta_b = " · ".join([x for x in [str(row["anno"] or ""), prz_s] if x])
+
+                    if tipo_cod == "Codice a Barre":
+                        b64 = genera_barcode_b64(cod)
+                        cards.append(f'<div class="label-50x30"><div class="top-header"><div class="coll-title">situazione parola visione</div><div class="coll-sub">inquieta, necessaria, sovversiva</div></div><div class="cat-bar">{cat_b}</div><div class="mid-row-bar"><div class="code-left">{cod}</div><div class="text-right"><div class="author-line">{aut_s}</div><div class="title-line">{tit_s}</div></div></div><div class="bottom-bar-row"><img src="data:image/png;base64,{b64}" class="barcode-img"/><div class="bottom-meta">{meta_b}</div></div></div>')
+                    else:
+                        q64 = genera_qr_b64(cod)
+                        cards.append(f'<div class="label-50x30"><div class="top-header"><div class="coll-title">situazione parola visione</div><div class="coll-sub">inquieta, necessaria, sovversiva</div></div><div class="main-body"><div class="left-qr"><img src="data:image/png;base64,{q64}"/></div><div class="right-info"><div class="cat-bar">{cat_b}</div><div class="code-big">{cod}</div><div class="author-line">{aut_s}</div><div class="title-line">{tit_s}</div><div class="bottom-meta">{meta_b}</div></div></div></div>')
+
+                css_stampa = "@page{size:50mm 30mm;margin:0}body{margin:0;padding:10px;font-family:Arial,sans-serif;background:#eee}.toolbar{margin-bottom:12px}.btn-print{background:#9E2A2B;color:#fff;border:none;padding:8px 16px;font-size:13px;font-weight:bold;border-radius:4px;cursor:pointer}.preview-container{display:flex;flex-wrap:wrap;gap:8px}.label-50x30{width:50mm;height:30mm;background:#fff;border:1px solid #000;box-sizing:border-box;padding:1.1mm 1.5mm;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;overflow:hidden}.top-header{text-align:center;border-bottom:.3mm solid #000;padding-bottom:.4mm}.coll-title{font-size:7.4pt;font-weight:900;line-height:1.05;color:#000}.coll-sub{font-size:4.5pt;font-style:italic;line-height:1.05;color:#000}.cat-bar{background:#000;color:#fff;font-size:4.2pt;font-weight:bold;padding:.35mm 1mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mid-row-bar{display:flex;align-items:center;justify-content:space-between;gap:1.5mm;flex:1}.code-left{font-size:11pt;font-weight:900;white-space:nowrap}.text-right{flex:1;overflow:hidden}.bottom-bar-row{display:flex;align-items:flex-end;justify-content:space-between;gap:1mm}.barcode-img{height:6.2mm;max-width:33mm;object-fit:contain;image-rendering:pixelated}.main-body{display:flex;flex:1;align-items:stretch;margin-top:.5mm}.left-qr{width:16.5mm;display:flex;align-items:center;justify-content:center;padding-right:1.2mm}.left-qr img{width:15.5mm;height:15.5mm;image-rendering:pixelated}.right-info{flex:1;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}.code-big{font-size:11.5pt;font-weight:900;line-height:1.05;margin-top:.4mm}.author-line{font-size:5.5pt;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.title-line{font-size:5pt;line-height:1.1;max-height:5.5mm;overflow:hidden}.bottom-meta{font-size:4.5pt;text-align:right;font-weight:bold;white-space:nowrap}@media print{body{background:none;padding:0}.toolbar{display:none}.preview-container{display:block}.label-50x30{border:none;margin:0}}"
+                html_stampa = f'<!DOCTYPE html><html><head><style>{css_stampa}</style></head><body><div class="toolbar"><button class="btn-print" onclick="window.print()">🖨️ Apri Finestra di Stampa (50×30 mm)</button></div><div class="preview-container">{"".join(cards)}</div></body></html>'
+                components.html(html_stampa, height=450, scrolling=True)
+
+with tab_archivio:
+    df = pd.DataFrame(supabase.table("biblioteca").select("*").order("codice_collocazione").execute().data)
+    if df.empty:
+        st.info("L'archivio è vuoto.")
+    else:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Volumi Totali", len(df))
+        m2.metric("Valore di Copertina", f"€ {df['prezzo_copertina'].fillna(0).sum():,.2f}")
+        m3.metric("Volumi Letti", f"{len(df[df['stato_lettura'] == 'Letto'])} / {len(df)}")
+        m4.metric("Da Etichettare", len(df[~df["etichetta_stampata"]]))
+        st.divider()
+
+        f1, f2, f3, f4 = st.columns([2, 1.2, 1.2, 1])
+        q_ric = f1.text_input("🔍 Cerca titolo, autore, codice, ISBN, scaffale o note")
+        f_macro = f2.multiselect("Macro-categoria", options=sorted(df["macro_categoria"].dropna().unique()))
+        f_sotto = f3.multiselect("Sotto-categoria", options=sorted(df["sotto_categoria"].dropna().unique()))
+        f_stato = f4.multiselect("Stato lettura", options=STATI_LETTURA)
+
+        df_view = df.copy()
+        if q_ric:
+            mask = (
+                df_view["titolo"].str.contains(q_ric, case=False, na=False) |
+                df_view["autore"].str.contains(q_ric, case=False, na=False) |
+                df_view["codice_collocazione"].str.contains(q_ric, case=False, na=False) |
+                df_view["isbn"].str.contains(q_ric, case=False, na=False) |
+                df_view["scaffale"].str.contains(q_ric, case=False, na=False) |
+                df_view["note_lettura"].str.contains(q_ric, case=False, na=False)
+            )
+            df_view = df_view[mask]
+        if f_macro:
+            df_view = df_view[df_view["macro_categoria"].isin(f_macro)]
+        if f_sotto:
+            df_view = df_view[df_view["sotto_categoria"].isin(f_sotto)]
+        if f_stato:
+            df_view = df_view[df_view["stato_lettura"].isin(f_stato)]
+
+        colonne_tab = ["codice_collocazione", "macro_categoria", "sotto_categoria", "titolo", "autore", "editore", "anno", "prezzo_copertina", "stato_lettura", "scaffale", "note_lettura", "isbn"]
+        st.dataframe(df_view[colonne_tab], use_container_width=True, hide_index=True, column_config={"codice_collocazione": "Codice", "macro_categoria": "Macro", "sotto_categoria": "Categoria", "titolo": "Titolo", "autore": "Autore", "editore": "Editore", "anno": "Anno", "prezzo_copertina": st.column_config.NumberColumn("Prezzo", format="€ %.2f"), "stato_lettura": "Stato", "scaffale": "Scaffale", "note_lettura": "Note", "isbn": "ISBN"})
+
+        st.divider()
+        a1, a2, a3 = st.columns([2, 1, 1])
+        codici_disp = df_view["codice_collocazione"].tolist()
+        if codici_disp:
+            cod_sel = a1.selectbox("Seleziona volume:", options=codici_disp)
+            if a2.button("✏️ Carica in Modifica", use_container_width=True):
+                riga = df[df["codice_collocazione"] == cod_sel].iloc[0].to_dict()
+                riga["prezzo"] = float(riga.get("prezzo_copertina") or 0.0)
+                st.session_state.libro_corrente = riga
+                st.info("Volume caricato in **Acquisizione Rapida**.")
+            if a3.button("🗑️ Elimina Volume", use_container_width=True):
+                supabase.table("biblioteca").delete().eq("codice_collocazione", cod_sel).execute()
+                st.rerun()
+
+        st.download_button("📥 Esporta Vista in CSV (Excel)", data=df_view[colonne_tab].to_csv(index=False).encode("utf-8-sig"), file_name="situazione_parola_visione_catalogo.csv", mime="text/csv")
+
+with tab_categorie:
+    st.subheader("Aggiungi Nuova Categoria")
+    col_add, col_list = st.columns([1, 1.3], gap="large")
+    with col_add:
+        with st.form("form_nuova_categoria", clear_on_submit=True):
+            macro_scelta = st.selectbox("Macro-categoria esistente", options=sorted(list(TASSONOMIA.keys())))
+            nuova_macro = st.text_input("Oppure NUOVA Macro-categoria", placeholder="Lascia vuoto per usare quella sopra")
+            nuova_sotto = st.text_input("Nome Sotto-categoria *", placeholder="Es. Musica, Fotografia...")
+            nuova_sigla = st.text_input("Sigla (3 lettere) *", max_chars=4, placeholder="Es. MUS, FOT...")
+            if st.form_submit_button("➕ Aggiungi Categoria", type="primary", use_container_width=True):
+                m_fin = nuova_macro.strip() or macro_scelta
+                s_fin = nuova_sotto.strip()
+                sig_fin = "".join([c for c in nuova_sigla.strip().upper() if c.isalpha()])
+                if not s_fin or len(sig_fin) < 2:
+                    st.error("Inserisci sotto-categoria e sigla (2-4 lettere).")
+                else:
+                    try:
+                        supabase.table("categorie").insert({"macro_categoria": m_fin, "sotto_categoria": s_fin, "sigla": sig_fin}).execute()
+                        st.success(f"Creata **{m_fin} → {s_fin}** (`{sig_fin}-001`).")
+                        st.rerun()
+                    except Exception:
+                        st.error(f"Sigla `{sig_fin}` già esistente.")
+    with col_list:
+        st.markdown("#### Categorie Attive")
+        if RIGHE_CATEGORIE:
+            st.dataframe(pd.DataFrame(RIGHE_CATEGORIE)[["macro_categoria", "sotto_categoria", "sigla"]], use_container_width=True, hide_index=True, column_config={"macro_categoria": "Macro-categoria", "sotto_categoria": "Sotto-categoria", "sigla": "Sigla"})
