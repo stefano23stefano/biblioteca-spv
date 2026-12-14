@@ -4,3 +4,4 @@ requests
 pandas
 qrcode[pil]
 python-barcode[images]
+beautifulsoup4
