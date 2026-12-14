@@ -5,7 +5,9 @@ import pandas as pd
 import qrcode
 import barcode
 from barcode.writer import ImageWriter
+from bs4 import BeautifulSoup
 import base64
+import re
 from io import BytesIO
 from supabase import create_client, Client
 
@@ -45,6 +47,11 @@ except Exception:
 TASSONOMIA_FALLBACK = {"Letteratura & Altro": {"Altro": "ALT"}}
 STATI_LETTURA = ["Da leggere", "In lettura", "Letto", "Consultazione"]
 
+HEADERS_WEB = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7"
+}
+
 def carica_tassonomia():
     try:
         res = supabase.table("categorie").select("*").order("macro_categoria").order("sotto_categoria").execute()
@@ -80,88 +87,167 @@ def calcola_prossimo_codice(macro: str, sotto: str) -> str:
     return f"{sigla}-{prossimo:03d}"
 
 def cerca_libro_da_isbn(isbn: str):
-    isbn_p = isbn.strip().replace("-", "")
-    dati = {"isbn": isbn_p, "titolo": "", "autore": "", "editore": "", "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": ""}
+    isbn_p = isbn.strip().replace("-", "").replace(" ", "")
+    dati = {"isbn": isbn_p, "titolo": "", "autore": "", "editore": "", "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": "", "fonte": ""}
+
+    # 1. Google Books API
     try:
-        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn_p}", timeout=6)
+        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn_p}", timeout=5)
         if res.status_code == 200 and res.json().get("items"):
             item = res.json()["items"][0]
             info, sale = item.get("volumeInfo", {}), item.get("saleInfo", {})
-            dati.update({
-                "titolo": info.get("title", ""),
-                "autore": ", ".join(info.get("authors", [])),
-                "editore": info.get("publisher", ""),
-                "anno": info.get("publishedDate", "")[:4],
-                "pagine": info.get("pageCount", 0),
-                "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://"),
-                "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0))
-            })
-            if dati["titolo"]:
+            tit = info.get("title", "")
+            if tit:
+                dati.update({
+                    "titolo": tit,
+                    "autore": ", ".join(info.get("authors", [])),
+                    "editore": info.get("publisher", ""),
+                    "anno": info.get("publishedDate", "")[:4],
+                    "pagine": info.get("pageCount", 0),
+                    "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://"),
+                    "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
+                    "fonte": "Google Books"
+                })
                 return dati
     except Exception:
         pass
 
+    # 2. OpenLibrary API
     try:
-        res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_p}&format=json&jscmd=data", timeout=6)
+        res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_p}&format=json&jscmd=data", timeout=5)
         if res_ol.status_code == 200:
             ol = res_ol.json().get(f"ISBN:{isbn_p}", {})
-            if ol:
+            if ol and ol.get("title"):
                 dati.update({
                     "titolo": ol.get("title", ""),
                     "autore": ", ".join([a.get("name", "") for a in ol.get("authors", [])]),
                     "editore": ", ".join([p.get("name", "") for p in ol.get("publishers", [])]),
                     "anno": str(ol.get("publish_date", ""))[-4:],
                     "pagine": ol.get("number_of_pages", 0),
-                    "copertina_url": ol.get("cover", {}).get("medium", "")
+                    "copertina_url": ol.get("cover", {}).get("medium", ""),
+                    "fonte": "OpenLibrary"
                 })
+                return dati
     except Exception:
         pass
+
+    # 3. OPAC SBN (Servizio Bibliotecario Nazionale - ottimo per editoria italiana)
+    try:
+        sbn_url = f"https://opac.sbn.it/o/opac-api/titles-search-post?core=sbn&item:5032:BID={isbn_p}&full-text-search={isbn_p}"
+        res_sbn = requests.get(sbn_url, headers=HEADERS_WEB, timeout=6)
+        if res_sbn.status_code == 200:
+            sbn_json = res_sbn.json()
+            records = sbn_json.get("briefRecords", [])
+            if records:
+                rec = records[0]
+                tit_raw = rec.get("title", "").split("/")[0].strip()
+                aut_raw = rec.get("author", "").strip()
+                pub_raw = rec.get("publication", "")
+                anno_match = re.search(r"\b(19\d{2}|20\d{2})\b", pub_raw)
+                editore_clean = pub_raw.split(":")[-1].split(",")[0].strip() if ":" in pub_raw else pub_raw
+                if tit_raw:
+                    dati.update({
+                        "titolo": tit_raw,
+                        "autore": aut_raw,
+                        "editore": editore_clean,
+                        "anno": anno_match.group(1) if anno_match else "",
+                        "fonte": "OPAC SBN (Catalogo Nazionale)"
+                    })
+                    return dati
+    except Exception:
+        pass
+
+    # 4. ISBNsearch.org
+    try:
+        res_is = requests.get(f"https://isbnsearch.org/isbn/{isbn_p}", headers=HEADERS_WEB, timeout=6)
+        if res_is.status_code == 200:
+            soup = BeautifulSoup(res_is.text, "html.parser")
+            b_info = soup.find("div", class_="bookinfo")
+            if b_info:
+                h1 = b_info.find("h1")
+                tit_is = h1.get_text(strip=True) if h1 else ""
+                if tit_is:
+                    dati["titolo"] = tit_is
+                    dati["fonte"] = "ISBNsearch.org"
+                    for p in b_info.find_all("p"):
+                        txt = p.get_text(" ", strip=True)
+                        if txt.startswith("Author:"):
+                            dati["autore"] = txt.replace("Author:", "").strip()
+                        elif txt.startswith("Publisher:"):
+                            dati["editore"] = txt.replace("Publisher:", "").strip()
+                        elif txt.startswith("Published:"):
+                            dati["anno"] = txt.replace("Published:", "").strip()[:4]
+                    img_div = soup.find("div", class_="thumbnail")
+                    if img_div and img_div.find("img"):
+                        dati["copertina_url"] = img_div.find("img").get("src", "")
+                    return dati
+    except Exception:
+        pass
+
     return dati
 
 def cerca_libri_da_testo(query: str):
     risultati = []
+    titoli_visti = set()
     q_enc = requests.utils.quote(query)
+
+    # 1. Google Books
     try:
-        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q={q_enc}&maxResults=6", timeout=6)
+        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q={q_enc}&maxResults=5", timeout=5)
         if res.status_code == 200:
             for item in res.json().get("items", []):
                 info, sale = item.get("volumeInfo", {}), item.get("saleInfo", {})
+                tit = info.get("title", "").strip()
+                if not tit:
+                    continue
                 ids = info.get("industryIdentifiers", [])
                 isbn_t = next((i["identifier"] for i in ids if i.get("type") == "ISBN_13"), next((i["identifier"] for i in ids if i.get("type") == "ISBN_10"), ""))
-                risultati.append({
-                    "isbn": isbn_t,
-                    "titolo": info.get("title", ""),
-                    "autore": ", ".join(info.get("authors", [])),
-                    "editore": info.get("publisher", ""),
-                    "anno": info.get("publishedDate", "")[:4],
-                    "pagine": info.get("pageCount", 0),
-                    "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
-                    "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://")
-                })
+                chiave = (tit.lower(), isbn_t)
+                if chiave not in titoli_visti:
+                    titoli_visti.add(chiave)
+                    risultati.append({
+                        "isbn": isbn_t,
+                        "titolo": tit,
+                        "autore": ", ".join(info.get("authors", [])),
+                        "editore": info.get("publisher", ""),
+                        "anno": info.get("publishedDate", "")[:4],
+                        "pagine": info.get("pageCount", 0),
+                        "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
+                        "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://"),
+                        "fonte": "Google Books"
+                    })
     except Exception:
         pass
-    if risultati:
-        return risultati
 
+    # 2. OpenLibrary Search (eseguito sempre per arricchire i risultati)
     try:
-        res_ol = requests.get(f"https://openlibrary.org/search.json?q={q_enc}&limit=6", timeout=6)
+        res_ol = requests.get(f"https://openlibrary.org/search.json?q={q_enc}&limit=5", timeout=5)
         if res_ol.status_code == 200:
             for doc in res_ol.json().get("docs", []):
+                tit = doc.get("title", "").strip()
+                if not tit:
+                    continue
                 isbns = doc.get("isbn", [])
-                cid = doc.get("cover_i")
-                risultati.append({
-                    "isbn": next((x for x in isbns if len(x) == 13), isbns[0] if isbns else ""),
-                    "titolo": doc.get("title", ""),
-                    "autore": ", ".join(doc.get("author_name", [])),
-                    "editore": ", ".join(doc.get("publisher", [])[:1]),
-                    "anno": str(doc.get("first_publish_year", "")),
-                    "pagine": doc.get("number_of_pages_median", 0) or 0,
-                    "prezzo": 0.0,
-                    "copertina_url": f"https://covers.openlibrary.org/b/id/{cid}-M.jpg" if cid else ""
-                })
+                isbn_t = next((x for x in isbns if len(x) == 13), isbns[0] if isbns else "")
+                chiave = (tit.lower(), isbn_t)
+                if chiave not in titoli_visti:
+                    titoli_visti.add(chiave)
+                    cid = doc.get("cover_i")
+                    risultati.append({
+                        "isbn": isbn_t,
+                        "titolo": tit,
+                        "autore": ", ".join(doc.get("author_name", [])),
+                        "editore": ", ".join(doc.get("publisher", [])[:1]),
+                        "anno": str(doc.get("first_publish_year", "")),
+                        "pagine": doc.get("number_of_pages_median", 0) or 0,
+                        "prezzo": 0.0,
+                        "copertina_url": f"https://covers.openlibrary.org/b/id/{cid}-M.jpg" if cid else "",
+                        "fonte": "OpenLibrary"
+                    })
     except Exception:
         pass
-    return risultati
+
+    return risultati[:8]
 
 def genera_barcode_b64(codice: str) -> str:
     cod_bar = barcode.get_barcode_class("code128")(codice, writer=ImageWriter())
@@ -197,7 +283,10 @@ def esegui_ricerca():
         else:
             dati = cerca_libro_da_isbn(solo_cifre)
             st.session_state.libro_corrente = dati
-            st.session_state.messaggio_ricerca = f"Trovato: **{dati['titolo']}**" if dati.get("titolo") else f"Nessun dato online per ISBN `{solo_cifre}`: compila manualmente."
+            if dati.get("titolo"):
+                st.session_state.messaggio_ricerca = f"Trovato su **{dati['fonte']}**: **{dati['titolo']}**"
+            else:
+                st.session_state.messaggio_ricerca = f"Nessun dato trovato su Google Books, OpenLibrary, OPAC SBN o ISBNsearch per `{solo_cifre}`: compila manualmente."
         st.session_state.pulisci_ricerca = True
     else:
         st.session_state.libro_corrente = None
@@ -236,7 +325,7 @@ with tab_scan:
         st.markdown("#### Risultati trovati online:")
         for idx, item in enumerate(st.session_state.risultati_testo):
             rc1, rc2 = st.columns([4, 1])
-            rc1.markdown(f"**{item['titolo']}** — {item['autore']} ({item['editore']}, {item['anno']}) · ISBN: `{item['isbn'] or 'N/D'}`")
+            rc1.markdown(f"**{item['titolo']}** — {item['autore']} ({item['editore']}, {item['anno']}) · ISBN: `{item['isbn'] or 'N/D'}` · *[{item.get('fonte', '')}]*")
             if rc2.button("Seleziona", key=f"sel_{idx}", use_container_width=True):
                 st.session_state.libro_corrente = item
                 st.session_state.risultati_testo = []
@@ -306,7 +395,7 @@ with tab_scan:
                             except Exception as e:
                                 st.error(f"Errore salvataggio: {e}")
         else:
-            st.info("Spara un **ISBN** con il lettore, cerca **Titolo/Autore** nella barra in alto, oppure apri una **Scheda Vuota**.")
+            st.info("Spara un **ISBN** con il lettore (cerca su Google Books, OpenLibrary, OPAC SBN e ISBNsearch), digita **Titolo/Autore**, oppure apri una **Scheda Vuota**.")
 
     with col_dx:
         st.subheader("Coda di Sessione")
