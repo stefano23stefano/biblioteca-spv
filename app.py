@@ -3,6 +3,8 @@ import streamlit.components.v1 as components
 import requests
 import pandas as pd
 import qrcode
+import barcode
+from barcode.writer import ImageWriter
 import base64
 from io import BytesIO
 from supabase import create_client, Client
@@ -155,7 +157,7 @@ def imposta_autofocus():
             setTimeout(() => {
                 const inputs = doc.querySelectorAll('input[type="text"]');
                 for (let input of inputs) {
-                    if (input.placeholder && input.placeholder.includes("Spara sul codice ISBN")) {
+                    if (input.placeholder && input.placeholder.includes("Spara o digita ISBN")) {
                         input.focus();
                         input.select();
                         break;
@@ -187,7 +189,7 @@ def calcola_prossimo_codice(macro: str, sotto: str) -> str:
 
     return f"{sigla}-{prossimo_num:03d}"
 
-# --- RICERCA METADATI DA ISBN ---
+# --- RICERCA METADATI DA ISBN O TESTO (TITOLO/AUTORE) ---
 def cerca_libro_da_isbn(isbn: str):
     isbn_pulito = isbn.strip().replace("-", "")
     dati = {
@@ -243,9 +245,54 @@ def cerca_libro_da_isbn(isbn: str):
 
     return dati
 
+def cerca_libri_da_testo(query: str):
+    risultati = []
+    try:
+        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q={requests.utils.quote(query)}&maxResults=6", timeout=5)
+        if res.status_code == 200:
+            items = res.json().get("items", [])
+            for item in items:
+                info = item.get("volumeInfo", {})
+                sale = item.get("saleInfo", {})
+                isbn_trovato = ""
+                for id_obj in info.get("industryIdentifiers", []):
+                    if id_obj.get("type") in ["ISBN_13", "ISBN_10"]:
+                        isbn_trovato = id_obj.get("identifier", "")
+                        if id_obj.get("type") == "ISBN_13":
+                            break
+                risultati.append({
+                    "isbn": isbn_trovato,
+                    "titolo": info.get("title", ""),
+                    "autore": ", ".join(info.get("authors", [])),
+                    "editore": info.get("publisher", ""),
+                    "anno": info.get("publishedDate", "")[:4],
+                    "pagine": info.get("pageCount", 0),
+                    "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
+                    "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://")
+                })
+    except Exception:
+        pass
+    return risultati
+
+# --- GENERATORE CODICE A BARRE CODE 128 IN BASE64 ---
+def genera_barcode_b64(testo_codice: str) -> str:
+    CODE128 = barcode.get_barcode_class("code128")
+    writer = ImageWriter()
+    cod_bar = CODE128(testo_codice, writer=writer)
+    buf = BytesIO()
+    cod_bar.write(buf, options={
+        "module_width": 0.28,
+        "module_height": 7.5,
+        "quiet_zone": 1.5,
+        "write_text": False
+    })
+    return base64.b64encode(buf.getvalue()).decode()
+
 # --- STATO SESSIONE ---
 if "libro_corrente" not in st.session_state:
     st.session_state.libro_corrente = None
+if "risultati_testo" not in st.session_state:
+    st.session_state.risultati_testo = []
 if "coda_sessione" not in st.session_state:
     st.session_state.coda_sessione = []
 
@@ -264,17 +311,18 @@ with tab_scan:
     col_bar1, col_bar2 = st.columns([3, 1])
     with col_bar1:
         with st.form("form_scansione", clear_on_submit=True):
-            isbn_input = st.text_input(
-                "Scansione ISBN",
-                placeholder="Spara sul codice ISBN con il lettore laser...",
+            query_input = st.text_input(
+                "Scansione o Ricerca",
+                placeholder="Spara o digita ISBN, oppure scrivi Titolo e Autore...",
                 label_visibility="collapsed"
             )
-            cerca_btn = st.form_submit_button("Cerca ISBN", use_container_width=True)
+            cerca_btn = st.form_submit_button("🔍 Cerca su Database Online", use_container_width=True)
 
     with col_bar2:
-        if st.button("✍️ Inserimento Manuale", use_container_width=True):
+        if st.button("✍️ Scheda Vuota Manuale", use_container_width=True):
             prima_macro = list(TASSONOMIA.keys())[0]
             prima_sotto = list(TASSONOMIA[prima_macro].keys())[0]
+            st.session_state.risultati_testo = []
             st.session_state.libro_corrente = {
                 "isbn": "",
                 "titolo": "",
@@ -292,19 +340,43 @@ with tab_scan:
             }
             st.rerun()
 
-    if cerca_btn and isbn_input.strip():
-        isbn_clean = isbn_input.strip().replace("-", "")
-        esistente = supabase.table("biblioteca").select("*").eq("isbn", isbn_clean).execute()
-        if esistente.data:
-            st.warning(f"Volume già presente in catalogo con codice **{esistente.data[0]['codice_collocazione']}**. Puoi modificarlo qui sotto.")
-            st.session_state.libro_corrente = esistente.data[0]
-            st.session_state.libro_corrente["prezzo"] = float(esistente.data[0].get("prezzo_copertina") or 0.0)
+    if cerca_btn and query_input.strip():
+        q_clean = query_input.strip()
+        solo_cifre = q_clean.replace("-", "").replace(" ", "")
+        # Riconosce automaticamente se è un codice ISBN (10 o 13 cifre) oppure una ricerca testuale
+        is_isbn = (len(solo_cifre) in [10, 13]) and (solo_cifre[:-1].isdigit())
+
+        if is_isbn:
+            st.session_state.risultati_testo = []
+            esistente = supabase.table("biblioteca").select("*").eq("isbn", solo_cifre).execute()
+            if esistente.data:
+                st.warning(f"Volume già presente in catalogo con codice **{esistente.data[0]['codice_collocazione']}**. Puoi modificarlo qui sotto.")
+                st.session_state.libro_corrente = esistente.data[0]
+                st.session_state.libro_corrente["prezzo"] = float(esistente.data[0].get("prezzo_copertina") or 0.0)
+            else:
+                with st.spinner("Ricerca ISBN in corso..."):
+                    st.session_state.libro_corrente = cerca_libro_da_isbn(solo_cifre)
         else:
-            with st.spinner("Recupero metadati bibliografici..."):
-                st.session_state.libro_corrente = cerca_libro_da_isbn(isbn_clean)
+            with st.spinner("Ricerca per titolo/autore sui database online..."):
+                st.session_state.risultati_testo = cerca_libri_da_testo(q_clean)
+                if not st.session_state.risultati_testo:
+                    st.warning("Nessun risultato trovato online. Puoi aprire una **Scheda Vuota Manuale**.")
         st.rerun()
 
-    if st.session_state.libro_corrente is None:
+    # Se ci sono risultati da ricerca testuale, mostra la lista di selezione rapida
+    if st.session_state.risultati_testo:
+        st.markdown("#### Risultati trovati online (scegli il volume corrispondente):")
+        for idx, res_item in enumerate(st.session_state.risultati_testo):
+            r_col1, r_col2 = st.columns([4, 1])
+            desc = f"**{res_item['titolo']}** — {res_item['autore']} ({res_item['editore']}, {res_item['anno']}) · ISBN: `{res_item['isbn'] or 'N/D'}`"
+            r_col1.markdown(desc)
+            if r_col2.button("Seleziona", key=f"sel_res_{idx}", use_container_width=True):
+                st.session_state.libro_corrente = res_item
+                st.session_state.risultati_testo = []
+                st.rerun()
+        st.divider()
+
+    if st.session_state.libro_corrente is None and not st.session_state.risultati_testo:
         imposta_autofocus()
 
     col_sx, col_dx = st.columns([0.65, 0.35], gap="large")
@@ -394,7 +466,7 @@ with tab_scan:
                             except Exception as e:
                                 st.error(f"Errore salvataggio (verifica che il codice {record['codice_collocazione']} non sia già usato): {e}")
         else:
-            st.info("Pronto per la scansione. Spara su un codice a barre ISBN oppure clicca su **Inserimento Manuale**.")
+            st.info("Pronto. Spara un **ISBN** con il lettore, digita **Titolo/Autore** per cercare online, oppure clicca **Scheda Vuota Manuale**.")
 
     with col_dx:
         st.subheader("Coda di Sessione")
@@ -415,7 +487,7 @@ with tab_scan:
 # =========================================================
 with tab_etichette:
     st.subheader("Centro Stampa Etichette Termiche (50 × 30 mm)")
-    st.caption("La stampa non parte mai in automatico: seleziona qui i volumi da etichettare e invia alla stampante quando preferisci.")
+    st.caption("La stampa non parte mai in automatico: seleziona qui i volumi da etichettare e scegli il formato di codice preferito.")
 
     res_all = supabase.table("biblioteca").select("*").order("created_at", desc=True).execute()
     df_et = pd.DataFrame(res_all.data)
@@ -423,8 +495,9 @@ with tab_etichette:
     if df_et.empty:
         st.info("Nessun volume presente in archivio.")
     else:
-        col_f1, col_f2 = st.columns([1, 2])
-        solo_non_stampate = col_f1.checkbox("Mostra solo etichette da stampare", value=True)
+        col_f1, col_f2, col_f3 = st.columns([1, 1, 2])
+        solo_non_stampate = col_f1.checkbox("Solo etichette da stampare", value=True)
+        tipo_codice_et = col_f2.radio("Tipo codice:", options=["Codice a Barre", "QR Code"], horizontal=True)
         
         df_filtrato_et = df_et[~df_et["etichetta_stampata"]] if solo_non_stampate else df_et
 
@@ -439,7 +512,7 @@ with tab_etichette:
             )
 
             opzioni_et = df_filtrato_et["label_sel"].tolist()
-            selezionati_et = col_f2.multiselect(
+            selezionati_et = col_f3.multiselect(
                 "Volumi selezionati per la stampa:",
                 options=opzioni_et,
                 default=opzioni_et
@@ -457,41 +530,64 @@ with tab_etichette:
                 cards_html = ""
                 for _, row in righe_da_stampare.iterrows():
                     codice = row["codice_collocazione"]
-                    qr = qrcode.QRCode(box_size=4, border=0)
-                    qr.add_data(codice)
-                    qr.make(fit=True)
-                    img_qr = qr.make_image(fill_color="black", back_color="white")
-                    buf = BytesIO()
-                    img_qr.save(buf, format="PNG")
-                    qr_b64 = base64.b64encode(buf.getvalue()).decode()
-
                     cat_band = f"{row['macro_categoria']} / {row['sotto_categoria']}".upper()
-                    autore_str = (row["autore"][:26] + "..") if row["autore"] and len(row["autore"]) > 28 else (row["autore"] or "")
-                    titolo_str = (row["titolo"][:44] + "..") if len(row["titolo"]) > 46 else row["titolo"]
+                    autore_str = (row["autore"][:28] + "..") if row["autore"] and len(row["autore"]) > 30 else (row["autore"] or "")
+                    titolo_str = (row["titolo"][:48] + "..") if len(row["titolo"]) > 50 else row["titolo"]
                     anno_str = str(row["anno"] or "")
                     prezzo_str = f"€{float(row['prezzo_copertina']):.2f}" if row["prezzo_copertina"] else ""
                     meta_bottom = " · ".join([x for x in [anno_str, prezzo_str] if x])
 
-                    cards_html += f"""
-                    <div class="label-50x30">
-                        <div class="top-header">
-                            <div class="coll-title">situazione parola visione</div>
-                            <div class="coll-sub">inquieta, necessaria, sovversiva</div>
-                        </div>
-                        <div class="main-body">
-                            <div class="left-qr">
-                                <img src="data:image/png;base64,{qr_b64}" />
+                    if tipo_codice_et == "Codice a Barre":
+                        bar_b64 = genera_barcode_b64(codice)
+                        cards_html += f"""
+                        <div class="label-50x30">
+                            <div class="top-header">
+                                <div class="coll-title">situazione parola visione</div>
+                                <div class="coll-sub">inquieta, necessaria, sovversiva</div>
                             </div>
-                            <div class="right-info">
-                                <div class="cat-bar">{cat_band}</div>
-                                <div class="code-big">{codice}</div>
-                                <div class="author-line">{autore_str}</div>
-                                <div class="title-line">{titolo_str}</div>
+                            <div class="cat-bar">{cat_band}</div>
+                            <div class="mid-row-bar">
+                                <div class="code-left">{codice}</div>
+                                <div class="text-right">
+                                    <div class="author-line">{autore_str}</div>
+                                    <div class="title-line">{titolo_str}</div>
+                                </div>
+                            </div>
+                            <div class="bottom-bar-row">
+                                <img src="data:image/png;base64,{bar_b64}" class="barcode-img" />
                                 <div class="bottom-meta">{meta_bottom}</div>
                             </div>
                         </div>
-                    </div>
-                    """
+                        """
+                    else:
+                        qr = qrcode.QRCode(box_size=4, border=0)
+                        qr.add_data(codice)
+                        qr.make(fit=True)
+                        img_qr = qr.make_image(fill_color="black", back_color="white")
+                        buf = BytesIO()
+                        img_qr.save(buf, format="PNG")
+                        qr_b64 = base64.b64encode(buf.getvalue()).decode()
+
+                        cards_html += f"""
+                        <div class="label-50x30">
+                            <div class="top-header">
+                                <div class="coll-title">situazione parola visione</div>
+                                <div class="coll-sub">inquieta, necessaria, sovversiva</div>
+                            </div>
+                            <div class="main-body">
+                                <div class="left-qr">
+                                    <img src="data:image/png;base64,{qr_b64}" />
+                                </div>
+                                <div class="right-info">
+                                    <div class="cat-bar">{cat_band}</div>
+                                    <div class="code-big">{codice}</div>
+                                    <div class="author-line">{autore_str}</div>
+                                    <div class="title-line">{titolo_str}</div>
+                                    <div class="bottom-meta">{meta_bottom}</div>
+                                </div>
+                            </div>
+                        </div>
+                        """
 
                 html_stampa = f"""
                 <!DOCTYPE html>
@@ -532,7 +628,7 @@ with tab_etichette:
                         background: #FFFFFF;
                         border: 1px solid #000000;
                         box-sizing: border-box;
-                        padding: 1.2mm 1.5mm;
+                        padding: 1.1mm 1.5mm;
                         display: flex;
                         flex-direction: column;
                         justify-content: space-between;
@@ -542,8 +638,7 @@ with tab_etichette:
                     .top-header {{
                         text-align: center;
                         border-bottom: 0.3mm solid #000000;
-                        padding-bottom: 0.6mm;
-                        margin-bottom: 0.8mm;
+                        padding-bottom: 0.4mm;
                     }}
                     .coll-title {{
                         font-size: 7.4pt;
@@ -558,10 +653,52 @@ with tab_etichette:
                         line-height: 1.05;
                         color: #000;
                     }}
+                    .cat-bar {{
+                        background: #000000;
+                        color: #FFFFFF;
+                        font-size: 4.2pt;
+                        font-weight: bold;
+                        padding: 0.35mm 1mm;
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    }}
+                    /* Layout Codice a Barre */
+                    .mid-row-bar {{
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        gap: 1.5mm;
+                        flex: 1;
+                    }}
+                    .code-left {{
+                        font-size: 11pt;
+                        font-weight: 900;
+                        white-space: nowrap;
+                        letter-spacing: 0.2px;
+                    }}
+                    .text-right {{
+                        flex: 1;
+                        overflow: hidden;
+                    }}
+                    .bottom-bar-row {{
+                        display: flex;
+                        align-items: flex-end;
+                        justify-content: space-between;
+                        gap: 1mm;
+                    }}
+                    .barcode-img {{
+                        height: 6.2mm;
+                        max-width: 33mm;
+                        object-fit: contain;
+                        image-rendering: pixelated;
+                    }}
+                    /* Layout QR Code */
                     .main-body {{
                         display: flex;
                         flex: 1;
                         align-items: stretch;
+                        margin-top: 0.5mm;
                     }}
                     .left-qr {{
                         width: 16.5mm;
@@ -582,16 +719,6 @@ with tab_etichette:
                         justify-content: space-between;
                         overflow: hidden;
                     }}
-                    .cat-bar {{
-                        background: #000000;
-                        color: #FFFFFF;
-                        font-size: 4.2pt;
-                        font-weight: bold;
-                        padding: 0.4mm 1mm;
-                        white-space: nowrap;
-                        overflow: hidden;
-                        text-overflow: ellipsis;
-                    }}
                     .code-big {{
                         font-size: 11.5pt;
                         font-weight: 900;
@@ -609,13 +736,14 @@ with tab_etichette:
                     .title-line {{
                         font-size: 5pt;
                         line-height: 1.1;
-                        max-height: 5.8mm;
+                        max-height: 5.5mm;
                         overflow: hidden;
                     }}
                     .bottom-meta {{
                         font-size: 4.5pt;
                         text-align: right;
                         font-weight: bold;
+                        white-space: nowrap;
                     }}
                     @media print {{
                         body {{
@@ -669,7 +797,7 @@ with tab_archivio:
         st.divider()
 
         f1, f2, f3, f4 = st.columns([2, 1.2, 1.2, 1])
-        q_ricerca = f1.text_input("🔍 Cerca titolo, autore, codice (es. EVE-001), scaffale o note")
+        q_ricerca = f1.text_input("🔍 Cerca titolo, autore, codice (es. EVE-001), ISBN, scaffale o note")
         f_macro = f2.multiselect("Macro-categoria", options=sorted(df["macro_categoria"].dropna().unique()))
         f_sotto = f3.multiselect("Sotto-categoria", options=sorted(df["sotto_categoria"].dropna().unique()))
         f_stato = f4.multiselect("Stato lettura", options=STATI_LETTURA)
@@ -680,6 +808,7 @@ with tab_archivio:
                 df_view["titolo"].str.contains(q_ricerca, case=False, na=False) |
                 df_view["autore"].str.contains(q_ricerca, case=False, na=False) |
                 df_view["codice_collocazione"].str.contains(q_ricerca, case=False, na=False) |
+                df_view["isbn"].str.contains(q_ricerca, case=False, na=False) |
                 df_view["scaffale"].str.contains(q_ricerca, case=False, na=False) |
                 df_view["note_lettura"].str.contains(q_ricerca, case=False, na=False)
             )
@@ -776,7 +905,7 @@ with tab_categorie:
                         }).execute()
                         st.success(f"Categoria **{macro_finale} → {sotto_finale}** (`{sigla_finale}-001`) creata!")
                         st.rerun()
-                    except Exception as e:
+                    except Exception:
                         st.error(f"Errore: la sigla `{sigla_finale}` è probabilmente già in uso. Scegli una sigla diversa.")
 
     with col_list:
