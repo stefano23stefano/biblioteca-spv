@@ -17,18 +17,13 @@ st.set_page_config(
 # --- STILE EDITORIALE PERSONALIZZATO AD ALTO CONTRASTO ---
 st.markdown("""
 <style>
-    /* Sfondo principale e testo base */
     .stApp {
         background-color: #F8F7F4 !important;
         color: #111111 !important;
     }
-    
-    /* Etichette di tutti gli input, selectbox, tab e testi generali */
     label, p, span, div, .stMarkdown, .stSelectbox label, .stTextInput label, .stNumberInput label, .stTextArea label {
         color: #111111 !important;
     }
-
-    /* Menu a tendina (Selectbox e Multiselect) chiusi e aperti */
     div[data-baseweb="select"] > div {
         background-color: #FFFFFF !important;
         color: #111111 !important;
@@ -48,15 +43,11 @@ st.markdown("""
         background-color: #ECEAE4 !important;
         color: #000000 !important;
     }
-
-    /* Campi di testo, numerici e textarea */
     input, textarea {
         background-color: #FFFFFF !important;
         color: #111111 !important;
         border: 1px solid #999999 !important;
     }
-
-    /* Schede (Tabs) */
     button[data-baseweb="tab"] {
         color: #111111 !important;
         font-weight: 600 !important;
@@ -65,8 +56,6 @@ st.markdown("""
         color: #9E2A2B !important;
         border-bottom-color: #9E2A2B !important;
     }
-
-    /* Pulsanti */
     button[kind="primary"] {
         background-color: #9E2A2B !important;
         color: #FFFFFF !important;
@@ -80,8 +69,6 @@ st.markdown("""
         color: #111111 !important;
         border: 1px solid #111111 !important;
     }
-
-    /* Intestazione collezione */
     .header-box {
         border-bottom: 2px solid #111111;
         padding-bottom: 10px;
@@ -101,8 +88,6 @@ st.markdown("""
         color: #9E2A2B !important;
         margin-top: 4px;
     }
-
-    /* Card coda di sessione */
     .session-card {
         background-color: #FFFFFF;
         border: 1px solid #DCDAD3;
@@ -136,41 +121,29 @@ except Exception:
     st.error("Errore di connessione a Supabase. Verifica i Secrets su Streamlit Cloud.")
     st.stop()
 
-# --- TASSONOMIA A 2 LIVELLI E SIGLE ---
-TASSONOMIA = {
-    "Progetto & Forma": {
-        "Architettura": "ARC",
-        "Urbanistica": "URB",
-        "Design": "DES",
-        "Arte": "ART"
-    },
-    "Pensiero & Conflitto": {
-        "Eversione": "EVE",
-        "Filosofia": "FIL",
-        "Sociologia & Antropologia": "SOC",
-        "Storia": "STO"
-    },
-    "Sport & Curve": {
-        "Calcio": "CAL",
-        "Ciclismo": "CIC",
-        "Tifosi": "TIF",
-        "Sport": "SPO"
-    },
-    "Terra & Materia": {
-        "Vino Naturale": "VIN",
-        "Scienze & Agricoltura": "AGR",
-        "Gastronomia": "GAS"
-    },
-    "Letteratura & Altro": {
-        "Narrativa": "NAR",
-        "Poesia & Teatro": "POE",
-        "Biografie & Memorie": "BIO",
-        "Fumetti & Graphic Novel": "FUM",
-        "Manuali & Tecnica": "MAN",
-        "Altro": "ALT"
-    }
+# --- CARICAMENTO DINAMICO TASSONOMIA DAL DATABASE ---
+TASSONOMIA_FALLBACK = {
+    "Letteratura & Altro": {"Altro": "ALT"}
 }
 
+def carica_tassonomia():
+    try:
+        res = supabase.table("categorie").select("*").order("macro_categoria", desc=False).order("sotto_categoria", desc=False).execute()
+        if not res.data:
+            return TASSONOMIA_FALLBACK, []
+        tass = {}
+        for row in res.data:
+            m = row["macro_categoria"]
+            s = row["sotto_categoria"]
+            sig = row["sigla"]
+            if m not in tass:
+                tass[m] = {}
+            tass[m][s] = sig
+        return tass, res.data
+    except Exception:
+        return TASSONOMIA_FALLBACK, []
+
+TASSONOMIA, RIGHE_CATEGORIE = carica_tassonomia()
 STATI_LETTURA = ["Da leggere", "In lettura", "Letto", "Consultazione"]
 
 # --- FUNZIONE AUTO-FOCUS JAVASCRIPT ---
@@ -228,7 +201,6 @@ def cerca_libro_da_isbn(isbn: str):
         "copertina_url": ""
     }
 
-    # 1. Google Books API
     try:
         res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn_pulito}", timeout=5)
         if res.status_code == 200:
@@ -254,7 +226,6 @@ def cerca_libro_da_isbn(isbn: str):
     except Exception:
         pass
 
-    # 2. Fallback OpenLibrary API
     try:
         res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_pulito}&format=json&jscmd=data", timeout=5)
         if res_ol.status_code == 200:
@@ -279,10 +250,11 @@ if "coda_sessione" not in st.session_state:
     st.session_state.coda_sessione = []
 
 # --- NAVIGAZIONE PRINCIPALE ---
-tab_scan, tab_etichette, tab_archivio = st.tabs([
+tab_scan, tab_etichette, tab_archivio, tab_categorie = st.tabs([
     "🔫 Acquisizione Rapida",
     "🏷️ Stampa Etichette (50×30 mm)",
-    "📖 Archivio & Analisi"
+    "📖 Archivio & Analisi",
+    "⚙️ Gestione Categorie"
 ])
 
 # =========================================================
@@ -301,6 +273,8 @@ with tab_scan:
 
     with col_bar2:
         if st.button("✍️ Inserimento Manuale", use_container_width=True):
+            prima_macro = list(TASSONOMIA.keys())[0]
+            prima_sotto = list(TASSONOMIA[prima_macro].keys())[0]
             st.session_state.libro_corrente = {
                 "isbn": "",
                 "titolo": "",
@@ -310,8 +284,8 @@ with tab_scan:
                 "pagine": 0,
                 "prezzo": 0.0,
                 "copertina_url": "",
-                "macro_categoria": "Pensiero & Conflitto",
-                "sotto_categoria": "Eversione",
+                "macro_categoria": prima_macro,
+                "sotto_categoria": prima_sotto,
                 "stato_lettura": "Da leggere",
                 "scaffale": "",
                 "note_lettura": ""
@@ -765,3 +739,57 @@ with tab_archivio:
             file_name="situazione_parola_visione_catalogo.csv",
             mime="text/csv"
         )
+
+# =========================================================
+# TAB 4: GESTIONE CATEGORIE DINAMICA
+# =========================================================
+with tab_categorie:
+    st.subheader("Aggiungi Nuova Categoria")
+    st.caption("Puoi associare una nuova sotto-categoria a una macro-categoria esistente oppure crearne una nuova da zero.")
+
+    col_add, col_list = st.columns([1, 1.3], gap="large")
+
+    with col_add:
+        with st.form("form_nuova_categoria", clear_on_submit=True):
+            macro_esistenti = sorted(list(TASSONOMIA.keys()))
+            macro_scelta = st.selectbox("Scegli Macro-categoria esistente", options=macro_esistenti)
+            nuova_macro = st.text_input("Oppure scrivi una NUOVA Macro-categoria", placeholder="Lascia vuoto per usare quella sopra")
+            
+            nuova_sotto = st.text_input("Nome Sotto-categoria *", placeholder="Es. Musica, Fotografia, Cinema...")
+            nuova_sigla = st.text_input("Sigla Codice (3 lettere) *", max_chars=4, placeholder="Es. MUS, FOT, CIN...")
+
+            aggiungi_cat_btn = st.form_submit_button("➕ Aggiungi Categoria", type="primary", use_container_width=True)
+
+            if aggiungi_cat_btn:
+                macro_finale = nuova_macro.strip() if nuova_macro.strip() else macro_scelta
+                sotto_finale = nuova_sotto.strip()
+                sigla_finale = "".join([c for c in nuova_sigla.strip().upper() if c.isalpha()])
+
+                if not sotto_finale or len(sigla_finale) < 2:
+                    st.error("Inserisci sia il nome della sotto-categoria sia una sigla di 2-4 lettere.")
+                else:
+                    try:
+                        supabase.table("categorie").insert({
+                            "macro_categoria": macro_finale,
+                            "sotto_categoria": sotto_finale,
+                            "sigla": sigla_finale
+                        }).execute()
+                        st.success(f"Categoria **{macro_finale} → {sotto_finale}** (`{sigla_finale}-001`) creata!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Errore: la sigla `{sigla_finale}` è probabilmente già in uso. Scegli una sigla diversa.")
+
+    with col_list:
+        st.markdown("#### Categorie Attive")
+        if RIGHE_CATEGORIE:
+            df_cat_attive = pd.DataFrame(RIGHE_CATEGORIE)[["macro_categoria", "sotto_categoria", "sigla"]]
+            st.dataframe(
+                df_cat_attive,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "macro_categoria": "Macro-categoria",
+                    "sotto_categoria": "Sotto-categoria",
+                    "sigla": "Sigla"
+                }
+            )
