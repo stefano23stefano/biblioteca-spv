@@ -267,4 +267,8 @@ with tab_scan:
                 macro_list = list(TASSONOMIA.keys())
                 def_m = libro.get("macro_categoria") if libro.get("macro_categoria") in macro_list else macro_list[0]
                 mc1, mc2 = st.columns(2)
-                macro
+                macro_sel = mc1.selectbox("Macro-categoria *", options=macro_list, index=macro_list.index(def_m))
+                sotto_list = list(TASSONOMIA[macro_sel].keys())
+                def_s = libro.get("sotto_categoria") if libro.get("sotto_categoria") in sotto_list else sotto_list[0]
+                sotto_sel = mc2.selectbox("Sotto-categoria *", options=sotto_list, index=sotto_list.index(def_s))
+                cod_prop = libro.get("codice_collocazione") or calcola_prossimo_codice(macro_sel, sotto_sel)
