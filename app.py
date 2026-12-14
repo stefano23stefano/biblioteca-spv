@@ -234,4 +234,94 @@ def cerca_libro_da_isbn(isbn: str):
         res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_pulito}&format=json&jscmd=data", timeout=5)
         if res_ol.status_code == 200:
             ol_data = res_ol.json().get(f"ISBN:{isbn_pulito}", {})
-            if ol
+            if ol_data:
+                dati["titolo"] = ol_data.get("title", "")
+                dati["autore"] = ", ".join([a.get("name") for a in ol_data.get("authors", [])])
+                dati["editore"] = ", ".join([p.get("name") for p in ol_data.get("publishers", [])])
+                dati["anno"] = str(ol_data.get("publish_date", ""))[-4:]
+                dati["pagine"] = ol_data.get("number_of_pages", 0)
+                if "cover" in ol_data:
+                    dati["copertina_url"] = ol_data["cover"].get("medium", "")
+    except Exception:
+        pass
+
+    return dati
+
+def cerca_libri_da_testo(query: str):
+    risultati = []
+    try:
+        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q={requests.utils.quote(query)}&maxResults=6", timeout=5)
+        if res.status_code == 200:
+            items = res.json().get("items", [])
+            for item in items:
+                info = item.get("volumeInfo", {})
+                sale = item.get("saleInfo", {})
+                isbn_trovato = ""
+                for id_obj in info.get("industryIdentifiers", []):
+                    if id_obj.get("type") in ["ISBN_13", "ISBN_10"]:
+                        isbn_trovato = id_obj.get("identifier", "")
+                        if id_obj.get("type") == "ISBN_13":
+                            break
+                risultati.append({
+                    "isbn": isbn_trovato,
+                    "titolo": info.get("title", ""),
+                    "autore": ", ".join(info.get("authors", [])),
+                    "editore": info.get("publisher", ""),
+                    "anno": info.get("publishedDate", "")[:4],
+                    "pagine": info.get("pageCount", 0),
+                    "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
+                    "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://")
+                })
+    except Exception:
+        pass
+    return risultati
+
+# --- GENERATORE CODICE A BARRE CODE 128 IN BASE64 ---
+def genera_barcode_b64(testo_codice: str) -> str:
+    CODE128 = barcode.get_barcode_class("code128")
+    writer = ImageWriter()
+    cod_bar = CODE128(testo_codice, writer=writer)
+    buf = BytesIO()
+    cod_bar.write(buf, options={
+        "module_width": 0.28,
+        "module_height": 7.5,
+        "quiet_zone": 1.5,
+        "write_text": False
+    })
+    return base64.b64encode(buf.getvalue()).decode()
+
+# --- STATO SESSIONE ---
+if "libro_corrente" not in st.session_state:
+    st.session_state.libro_corrente = None
+if "risultati_testo" not in st.session_state:
+    st.session_state.risultati_testo = []
+if "coda_sessione" not in st.session_state:
+    st.session_state.coda_sessione = []
+
+# --- NAVIGAZIONE PRINCIPALE ---
+tab_scan, tab_etichette, tab_archivio, tab_categorie = st.tabs([
+    "🔫 Acquisizione Rapida",
+    "🏷️ Stampa Etichette (50×30 mm)",
+    "📖 Archivio & Analisi",
+    "⚙️ Gestione Categorie"
+])
+
+# =========================================================
+# TAB 1: ACQUISIZIONE RAPIDA (SPLIT-VIEW)
+# =========================================================
+with tab_scan:
+    col_bar1, col_bar2 = st.columns([3, 1])
+    with col_bar1:
+        with st.form("form_scansione", clear_on_submit=True):
+            query_input = st.text_input(
+                "Scansione o Ricerca",
+                placeholder="Spara o digita ISBN, oppure scrivi Titolo e Autore...",
+                label_visibility="collapsed"
+            )
+            cerca_btn = st.form_submit_button("🔍 Cerca su Database Online", use_container_width=True)
+
+    with col_bar2:
+        if st.button("✍️ Scheda Vuota Manuale", use_container_width=True):
+            prima_macro = list(TASSONOMIA.keys())[0]
+            prima_sotto = list(TASSONOMIA[prima_macro].keys())[0]
+            st.session_state.risultati_testo = []
