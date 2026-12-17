@@ -1,577 +1,1387 @@
+import base64
+import io
+import os
+from datetime import date
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-import requests
-import pandas as pd
-import qrcode
+from supabase import create_client, Client
 import barcode
 from barcode.writer import ImageWriter
-from bs4 import BeautifulSoup
-import base64
-import re
-from io import BytesIO
-from supabase import create_client, Client
+from PIL import Image, ImageDraw, ImageFont
 
-st.set_page_config(page_title="situazione parola visione — Catalogo", page_icon="📚", layout="wide")
+# ============================================================================
+# CONFIGURAZIONE PAGINA E IDENTITÀ VISIVA (SFV)
+# ============================================================================
+st.set_page_config(
+    page_title="Situazione Fermentazione Visione | Archivio Cantina",
+    page_icon="🍷",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 st.markdown("""
 <style>
-.stApp { background-color: #F8F7F4 !important; color: #111111 !important; }
-label, p, span, div, .stMarkdown, .stSelectbox label, .stTextInput label, .stNumberInput label, .stTextArea label { color: #111111 !important; }
-div[data-baseweb="select"] > div, input, textarea { background-color: #FFFFFF !important; color: #111111 !important; border: 1px solid #999999 !important; }
-div[data-baseweb="select"] span, ul[role="listbox"], ul[role="listbox"] li { background-color: #FFFFFF !important; color: #111111 !important; }
-ul[role="listbox"] li:hover { background-color: #ECEAE4 !important; color: #000000 !important; }
-button[data-baseweb="tab"] { color: #111111 !important; font-weight: 600 !important; }
-button[data-baseweb="tab"][aria-selected="true"] { color: #9E2A2B !important; border-bottom-color: #9E2A2B !important; }
-button[kind="primary"] { background-color: #9E2A2B !important; color: #FFFFFF !important; border: none !important; }
-button[kind="primary"] p, button[kind="primary"] span { color: #FFFFFF !important; }
-button[kind="secondary"] { background-color: #FFFFFF !important; color: #111111 !important; border: 1px solid #111111 !important; }
-.header-box { border-bottom: 2px solid #111111; padding-bottom: 10px; margin-bottom: 20px; }
-.header-title { font-size: 2.1rem; font-weight: 800; letter-spacing: -0.5px; margin: 0; line-height: 1.1; color: #111111 !important; }
-.header-sub { font-size: 1.05rem; font-style: italic; color: #9E2A2B !important; margin-top: 4px; }
-.session-card { background-color: #FFFFFF; border: 1px solid #DCDAD3; border-left: 4px solid #9E2A2B; padding: 10px 12px; border-radius: 4px; margin-bottom: 8px; color: #111111 !important; }
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'DM Sans', sans-serif;
+        color: #1C1B1A;
+    }
+
+    .stApp {
+        background-color: #FAF9F6;
+        color: #1C1B1A;
+    }
+
+    section[data-testid="stSidebar"] {
+        background-color: #F3F0EA;
+        border-right: 1px solid #E5E2DC;
+    }
+
+    section[data-testid="stSidebar"] * {
+        color: #1C1B1A !important;
+    }
+
+    section[data-testid="stSidebar"] div[role="radiogroup"] label {
+        padding: 6px 10px;
+        border-radius: 6px;
+        font-weight: 500;
+    }
+
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {
+        background-color: #E8E3D9;
+    }
+
+    div[data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E2DC;
+        padding: 16px 20px;
+        border-radius: 6px;
+    }
+
+    div[data-testid="stMetric"] label {
+        color: #5C5852 !important;
+        font-size: 0.82rem !important;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+    }
+
+    div[data-testid="stMetricValue"] {
+        color: #1C1B1A !important;
+        font-weight: 700 !important;
+    }
+
+    .sfv-header {
+        border-bottom: 1px solid #D8D3C8;
+        padding-bottom: 12px;
+        margin-bottom: 24px;
+    }
+
+    .sfv-title {
+        font-size: 1.55rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #1C1B1A;
+        margin: 0;
+    }
+
+    .sfv-subtitle {
+        font-size: 0.9rem;
+        color: #6B665F;
+        letter-spacing: 0.04em;
+        margin-top: 4px;
+    }
+
+    .wine-card {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E2DC;
+        border-radius: 6px;
+        padding: 16px;
+        margin-bottom: 12px;
+    }
+
+    .badge-tipologia {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 12px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: #FFFFFF;
+        letter-spacing: 0.03em;
+    }
+
+    .badge-seq {
+        display: inline-block;
+        padding: 2px 9px;
+        border-radius: 4px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background-color: #EFECE6;
+        color: #1C1B1A;
+        border: 1px solid #D8D3C8;
+        margin-right: 6px;
+    }
+
+    .stButton > button[kind="primary"] {
+        background-color: #5E2129 !important;
+        border-color: #5E2129 !important;
+        color: #FFFFFF !important;
+    }
+
+    .stButton > button[kind="primary"]:hover {
+        background-color: #48181E !important;
+        border-color: #48181E !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="header-box"><div class="header-title">situazione parola visione</div><div class="header-sub">inquieta, necessaria, sovversiva</div></div>', unsafe_allow_html=True)
+TIPOLOGIE_COLORI = {
+    "Rosso": "#6B2737",
+    "Bianco": "#B5943A",
+    "Macerato (Orange)": "#C26D2D",
+    "Rosato": "#C97A7E",
+    "Bollicine Metodo Classico": "#4E6E81",
+    "Bollicine Ancestrale": "#6A8D9B",
+    "Dolce / Passito": "#8E5A2B",
+    "Fortificato": "#5C3A21",
+}
 
+TIPOLOGIE_LISTA = list(TIPOLOGIE_COLORI.keys())
+FORMATI_LISTA = ["0.375 L", "0.50 L", "0.75 L", "1.5 L (Magnum)", "3.0 L (Jeroboam)", "Altro"]
+FINESTRE_BEVA = ["Pronto ora", "In evoluzione", "Da attendere", "Oltre l'apice"]
+FILOSOFIE_LISTA = ["Artigianale", "Biodinamico", "Biologico", "Convenzionale", "Macerato / Orange", "Rifermentato / Ancestrale"]
+
+# ============================================================================
+# CONNESSIONE A SUPABASE
+# ============================================================================
 @st.cache_resource
 def init_supabase() -> Client:
-    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+    url = st.secrets["SUPABASE_URL"]
+    key = st.secrets["SUPABASE_KEY"]
+    return create_client(url, key)
 
 try:
     supabase = init_supabase()
 except Exception:
-    st.error("Errore connessione Supabase. Verifica i Secrets.")
+    st.error("Configurazione database mancante. Verifica i Secrets su Streamlit Cloud (`SUPABASE_URL` e `SUPABASE_KEY`).")
     st.stop()
 
-TASSONOMIA_FALLBACK = {"Letteratura & Altro": {"Altro": "ALT"}}
-STATI_LETTURA = ["Da leggere", "In lettura", "Letto", "Consultazione"]
+# ============================================================================
+# FUNZIONI DATI, ETICHETTE AD ALTO CONTRASTO E STAMPA DIRETTA (50x30 mm)
+# ============================================================================
+def calcola_codice_cifrato(prezzo: float, annata: str) -> str:
+    """
+    Codifica fascia prezzo + trattino + annata:
+    - < 20€: A-2023 | 20..29.99€: B-2023 | ... | 90..99.99€: I-2023
+    - 100..109.99€: A1-2023 | 110..119.99€: A2-2023 | ... | 190..199.99€: A10-2023
+    - 200..209.99€: B1-2023 | ...
+    """
+    p = max(0.0, float(prezzo or 0.0))
+    centinaia = int(p // 100)
+    decine = int((p % 100) // 10)
+    lettere = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-HEADERS_WEB = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7"
-}
+    if centinaia == 0:
+        idx = 0 if decine < 2 else decine - 1
+        prefisso = lettere[idx]
+    else:
+        lettera_cent = lettere[min(centinaia - 1, len(lettere) - 1)]
+        num_dec = decine + 1
+        prefisso = f"{lettera_cent}{num_dec}"
 
-def carica_tassonomia():
+    return f"{prefisso}-{str(annata).strip()}"
+
+@st.cache_resource
+def _trova_font_bold() -> str | None:
+    """Individua automaticamente un font Sans-Serif Bold scalabile sul server."""
+    candidati = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf",
+    ]
+    for p in candidati:
+        if os.path.exists(p):
+            return p
+
+    # Cerca nel sistema o nella cartella del pacchetto python-barcode
+    radici = ["/usr/share/fonts", "/usr/local/share/fonts", os.path.dirname(barcode.__file__)]
+    fallback_ttf = None
+    for root in radici:
+        if root and os.path.exists(root):
+            for r, _, files in os.walk(root):
+                for fn in files:
+                    low = fn.lower()
+                    if low.endswith((".ttf", ".otf")):
+                        full = os.path.join(r, fn)
+                        if "bold" in low and ("sans" in low or "dejavu" in low or "liberation" in low):
+                            return full
+                        if fallback_ttf is None:
+                            fallback_ttf = full
+    return fallback_ttf
+
+def _carica_font(size: int):
+    path = _trova_font_bold()
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            pass
     try:
-        res = supabase.table("categorie").select("*").order("macro_categoria").order("sotto_categoria").execute()
-        if not res.data:
-            return TASSONOMIA_FALLBACK, []
-        tass = {}
-        for r in res.data:
-            tass.setdefault(r["macro_categoria"], {})[r["sotto_categoria"]] = r["sigla"]
-        return tass, res.data
+        return ImageFont.load_default(size=size)
     except Exception:
-        return TASSONOMIA_FALLBACK, []
+        return ImageFont.load_default()
 
-TASSONOMIA, RIGHE_CATEGORIE = carica_tassonomia()
+def _adatta_testo(draw: ImageDraw.ImageDraw, testo: str, max_w: int, size_max: int, size_min: int, stroke_w: int = 1):
+    """Restituisce il testo, il font più grande possibile che entra in max_w e le sue dimensioni."""
+    t = str(testo or "").strip()
+    if not t:
+        fnt = _carica_font(size_max)
+        return "", fnt, 0, 0
+    for sz in range(size_max, size_min - 1, -2):
+        fnt = _carica_font(sz)
+        bbox = draw.textbbox((0, 0), t, font=fnt, stroke_width=stroke_w)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        if w <= max_w:
+            return t, fnt, w, h
+    fnt = _carica_font(size_min)
+    while len(t) > 3:
+        bbox = draw.textbbox((0, 0), t, font=fnt, stroke_width=stroke_w)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        if w <= max_w:
+            return t, fnt, w, h
+        t = t[:-2] + "…"
+    bbox = draw.textbbox((0, 0), t, font=fnt, stroke_width=stroke_w)
+    return t, fnt, bbox[2] - bbox[0], bbox[3] - bbox[1]
 
-def imposta_autofocus():
-    components.html("""<script>
-        const doc = window.parent.document;
-        setTimeout(() => {
-            for (let inp of doc.querySelectorAll('input[type="text"]')) {
-                if (inp.placeholder && inp.placeholder.includes("Spara")) { inp.focus(); break; }
-            }
-        }, 150);
-    </script>""", height=0)
+def _disegna_centrato_y(draw: ImageDraw.ImageDraw, x: int, y_centro: int, testo: str, font, stroke_w: int = 1):
+    """Disegna testo perfettamente centrato verticalmente rispetto a y_centro."""
+    bbox = draw.textbbox((0, 0), testo, font=font, stroke_width=stroke_w)
+    y_draw = y_centro - (bbox[1] + bbox[3]) // 2
+    draw.text((x, y_draw), testo, fill="black", font=font, stroke_width=stroke_w, stroke_fill="black")
 
-def calcola_prossimo_codice(macro: str, sotto: str) -> str:
-    sigla = TASSONOMIA.get(macro, {}).get(sotto) or "".join([c for c in sotto.upper() if c.isalpha()])[:3] or "LIB"
-    try:
-        res = supabase.table("biblioteca").select("codice_collocazione").like("codice_collocazione", f"{sigla}-%").execute()
-        numeri = [int(r["codice_collocazione"].split("-")[1]) for r in res.data if "-" in r.get("codice_collocazione", "") and r["codice_collocazione"].split("-")[1].isdigit()]
-        prossimo = max(numeri) + 1 if numeri else 1
-    except Exception:
-        prossimo = 1
-    return f"{sigla}-{prossimo:03d}"
+def genera_etichetta_niimbot(
+    codice_sfv: str,
+    num_seq: int | None,
+    produttore: str,
+    nome_vino: str,
+    denominazione: str,
+    annata: str,
+    prezzo_acquisto: float,
+    formato: str,
+) -> bytes:
+    """
+    Genera etichetta termica ad altissimo contrasto 50x30 mm (800x480 px, bianco/nero puro):
+    - Tutti i testi in grassetto rinforzato (stroke_width) per massima leggibilità su termica 203 DPI
+    - Testata grande: situazione_fermentazione_visione / libera, spontanea, eversiva
+    - Fascia vino: N° seq. + Cantina a sinistra, Denominazione a destra, Nome vino grande centrato
+    - Centro: Barcode Code128 + testo SFV-XXXX grande e spesso
+    - Base grande: Codice fascia-annata a sinistra, Formato bottiglia a destra
+    """
+    W, H = 800, 480
+    PAD_X = 14
+    canvas = Image.new("RGB", (W, H), "white")
+    draw = ImageDraw.Draw(canvas)
 
-def cerca_libro_da_isbn(isbn: str):
-    isbn_p = isbn.strip().replace("-", "").replace(" ", "")
-    dati = {"isbn": isbn_p, "titolo": "", "autore": "", "editore": "", "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": "", "fonte": ""}
+    # --- FASCIA 1 (TESTATA COLLEZIONE GRANDE E SPESSA: y 0..92) ---
+    brand_txt, f_brand, w_b, _ = _adatta_testo(draw, "situazione_fermentazione_visione", W - 2 * PAD_X, 46, 30, stroke_w=1)
+    _disegna_centrato_y(draw, (W - w_b) // 2, 26, brand_txt, f_brand, stroke_w=1)
 
-    # 1. Google Books API
-    try:
-        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn_p}", timeout=5)
-        if res.status_code == 200 and res.json().get("items"):
-            item = res.json()["items"][0]
-            info, sale = item.get("volumeInfo", {}), item.get("saleInfo", {})
-            tit = info.get("title", "")
-            if tit:
-                dati["titolo"] = tit
-                dati["autore"] = ", ".join(info.get("authors", []))
-                dati["editore"] = info.get("publisher", "")
-                dati["anno"] = info.get("publishedDate", "")[:4]
-                dati["pagine"] = info.get("pageCount", 0)
-                dati["copertina_url"] = info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://")
-                dati["prezzo"] = float(sale.get("retailPrice", {}).get("amount", 0.0))
-                dati["fonte"] = "Google Books"
-                return dati
-    except Exception:
-        pass
+    claim_txt, f_claim, w_c, _ = _adatta_testo(draw, "libera, spontanea, eversiva", W - 2 * PAD_X, 34, 24, stroke_w=1)
+    _disegna_centrato_y(draw, (W - w_c) // 2, 68, claim_txt, f_claim, stroke_w=1)
 
-    # 2. OpenLibrary API
-    try:
-        res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_p}&format=json&jscmd=data", timeout=5)
-        if res_ol.status_code == 200:
-            ol = res_ol.json().get(f"ISBN:{isbn_p}", {})
-            if ol and ol.get("title"):
-                dati["titolo"] = ol.get("title", "")
-                dati["autore"] = ", ".join([a.get("name", "") for a in ol.get("authors", [])])
-                dati["editore"] = ", ".join([p.get("name", "") for p in ol.get("publishers", [])])
-                dati["anno"] = str(ol.get("publish_date", ""))[-4:]
-                dati["pagine"] = ol.get("number_of_pages", 0)
-                dati["copertina_url"] = ol.get("cover", {}).get("medium", "")
-                dati["fonte"] = "OpenLibrary"
-                return dati
-    except Exception:
-        pass
+    y_l1 = 92
+    draw.line([(PAD_X, y_l1), (W - PAD_X, y_l1)], fill="black", width=5)
 
-    # 3. OPAC SBN (Servizio Bibliotecario Nazionale)
-    try:
-        sbn_url = f"https://opac.sbn.it/o/opac-api/titles-search-post?core=sbn&item:5032:BID={isbn_p}&full-text-search={isbn_p}"
-        res_sbn = requests.get(sbn_url, headers=HEADERS_WEB, timeout=6)
-        if res_sbn.status_code == 200:
-            records = res_sbn.json().get("briefRecords", [])
-            if records:
-                rec = records[0]
-                tit_raw = rec.get("title", "").split("/")[0].strip()
-                aut_raw = rec.get("author", "").strip()
-                pub_raw = rec.get("publication", "")
-                anno_m = re.search(r"\b(19\d{2}|20\d{2})\b", pub_raw)
-                ed_clean = pub_raw.split(":")[-1].split(",")[0].strip() if ":" in pub_raw else pub_raw
-                if tit_raw:
-                    dati["titolo"] = tit_raw
-                    dati["autore"] = aut_raw
-                    dati["editore"] = ed_clean
-                    dati["anno"] = anno_m.group(1) if anno_m else ""
-                    dati["fonte"] = "OPAC SBN (Catalogo Nazionale)"
-                    return dati
-    except Exception:
-        pass
+    # --- FASCIA 2 (DATI VINO: y 92..198) ---
+    # Riga superiore (y_centro = 118): N° Seq. + Cantina (sx) | Denominazione (dx)
+    seq_txt = f"N° {int(num_seq)}" if pd.notna(num_seq) and num_seq is not None else "N° -"
+    f_seq = _carica_font(32)
+    bbox_seq = draw.textbbox((0, 0), seq_txt, font=f_seq, stroke_width=1)
+    w_seq = bbox_seq[2] - bbox_seq[0]
+    _disegna_centrato_y(draw, PAD_X, 118, seq_txt, f_seq, stroke_w=1)
 
-   # 4. ISBNsearch.org
-    try:
-        res_is = requests.get(f"https://isbnsearch.org/isbn/{isbn_p}", headers=HEADERS_WEB, timeout=6)
-        if res_is.status_code == 200:
-            soup = BeautifulSoup(res_is.text, "html.parser")
-            b_info = soup.find("div", class_="bookinfo")
-            if b_info:
-                h1 = b_info.find("h1")
-                tit_is = h1.get_text(strip=True) if h1 else ""
-                if tit_is:
-                    dati["titolo"] = tit_is
-                    dati["fonte"] = "ISBNsearch.org"
-                    for p in b_info.find_all("p"):
-                        txt = p.get_text(" ", strip=True)
-                        if txt.startswith("Author:"):
-                            dati["autore"] = txt.replace("Author:", "").strip()
-                        elif txt.startswith("Publisher:"):
-                            dati["editore"] = txt.replace("Publisher:", "").strip()
-                        elif txt.startswith("Published:"):
-                            dati["anno"] = txt.replace("Published:", "").strip()[:4]
-                    img_div = soup.find("div", class_="thumbnail")
-                    if img_div and img_div.find("img"):
-                        dati["copertina_url"] = img_div.find("img").get("src", "")
-                    return dati
-    except Exception:
-        pass
+    x_sep = PAD_X + w_seq + 10
+    x_cant = x_sep + 12
+    draw.line([(x_sep, y_l1 + 6), (x_sep, y_l1 + 42)], fill="black", width=4)
 
-    return dati
+    denom_raw = str(denominazione or "").strip()
+    w_denom = 0
+    if denom_raw:
+        denom_txt, f_denom, w_denom, _ = _adatta_testo(draw, denom_raw, 260, 30, 22, stroke_w=1)
+        _disegna_centrato_y(draw, W - PAD_X - w_denom, 118, denom_txt, f_denom, stroke_w=1)
 
-def cerca_libri_da_testo(query: str):
-    risultati = []
-    titoli_visti = set()
-    q_enc = requests.utils.quote(query)
+    max_w_cant = (W - PAD_X - (w_denom + 16 if w_denom > 0 else 0)) - x_cant
+    cant_txt, f_cant, _, _ = _adatta_testo(draw, produttore, max(120, max_w_cant), 32, 22, stroke_w=1)
+    _disegna_centrato_y(draw, x_cant, 118, cant_txt, f_cant, stroke_w=1)
 
-    # 1. Google Books
-    try:
-        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q={q_enc}&maxResults=5", timeout=5)
-        if res.status_code == 200:
-            for item in res.json().get("items", []):
-                info, sale = item.get("volumeInfo", {}), item.get("saleInfo", {})
-                tit = info.get("title", "").strip()
-                if not tit:
-                    continue
-                ids = info.get("industryIdentifiers", [])
-                isbn_13 = next((i["identifier"] for i in ids if i.get("type") == "ISBN_13"), "")
-                isbn_10 = next((i["identifier"] for i in ids if i.get("type") == "ISBN_10"), "")
-                isbn_t = isbn_13 or isbn_10
-                chiave = (tit.lower(), isbn_t)
-                if chiave not in titoli_visti:
-                    titoli_visti.add(chiave)
-                    risultati.append({
-                        "isbn": isbn_t,
-                        "titolo": tit,
-                        "autore": ", ".join(info.get("authors", [])),
-                        "editore": info.get("publisher", ""),
-                        "anno": info.get("publishedDate", "")[:4],
-                        "pagine": info.get("pageCount", 0),
-                        "prezzo": float(sale.get("retailPrice", {}).get("amount", 0.0)),
-                        "copertina_url": info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://"),
-                        "fonte": "Google Books"
-                    })
-    except Exception:
-        pass
+    # Riga inferiore (y_centro = 168): Nome Vino centrato, grande e spesso
+    vino_txt, f_vino, w_vino, _ = _adatta_testo(draw, nome_vino, W - 2 * PAD_X, 44, 28, stroke_w=1)
+    _disegna_centrato_y(draw, (W - w_vino) // 2, 168, vino_txt, f_vino, stroke_w=1)
 
-    # 2. OpenLibrary Search
-    try:
-        res_ol = requests.get(f"https://openlibrary.org/search.json?q={q_enc}&limit=5", timeout=5)
-        if res_ol.status_code == 200:
-            for doc in res_ol.json().get("docs", []):
-                tit = doc.get("title", "").strip()
-                if not tit:
-                    continue
-                isbns = doc.get("isbn", [])
-                isbn_t = next((x for x in isbns if len(x) == 13), isbns[0] if isbns else "")
-                chiave = (tit.lower(), isbn_t)
-                if chiave not in titoli_visti:
-                    titoli_visti.add(chiave)
-                    cid = doc.get("cover_i")
-                    risultati.append({
-                        "isbn": isbn_t,
-                        "titolo": tit,
-                        "autore": ", ".join(doc.get("author_name", [])),
-                        "editore": ", ".join(doc.get("publisher", [])[:1]),
-                        "anno": str(doc.get("first_publish_year", "")),
-                        "pagine": doc.get("number_of_pages_median", 0) or 0,
-                        "prezzo": 0.0,
-                        "copertina_url": f"https://covers.openlibrary.org/b/id/{cid}-M.jpg" if cid else "",
-                        "fonte": "OpenLibrary"
-                    })
-    except Exception:
-        pass
+    y_l2 = 198
+    draw.line([(PAD_X, y_l2), (W - PAD_X, y_l2)], fill="black", width=5)
 
-    return risultati[:8]
+    # --- FASCIA 3 (CENTRO: BARCODE CODE128 + CODICE LEGGIBILE GRANDE: y 198..384) ---
+    code128 = barcode.get("code128", codice_sfv, writer=ImageWriter())
+    bc_buf = io.BytesIO()
+    code128.write(
+        bc_buf,
+        options={
+            "module_width": 0.55,
+            "module_height": 12.0,
+            "quiet_zone": 2.5,
+            "write_text": False,
+        },
+    )
+    bc_buf.seek(0)
+    bc_img = Image.open(bc_buf).convert("L")
+    bc_img = bc_img.point(lambda p: 255 if p > 128 else 0).convert("RGB")
 
-def genera_barcode_b64(codice: str) -> str:
-    cod_bar = barcode.get_barcode_class("code128")(codice, writer=ImageWriter())
-    buf = BytesIO()
-    cod_bar.write(buf, options={"module_width": 0.28, "module_height": 7.5, "quiet_zone": 1.5, "write_text": False})
-    return base64.b64encode(buf.getvalue()).decode()
+    target_bc_w = 680
+    target_bc_h = 128
+    bc_img = bc_img.resize((target_bc_w, target_bc_h), Image.Resampling.NEAREST)
+    canvas.paste(bc_img, ((W - target_bc_w) // 2, y_l2 + 8))
 
-def genera_qr_b64(codice: str) -> str:
-    qr = qrcode.QRCode(box_size=4, border=0)
-    qr.add_data(codice)
-    qr.make(fit=True)
-    buf = BytesIO()
-    qr.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode()
+    # Codice testuale SFV-XXXX scritto direttamente col font bold grande e spesso
+    sfv_txt, f_sfv, w_sfv, _ = _adatta_testo(draw, codice_sfv, W - 2 * PAD_X, 34, 26, stroke_w=1)
+    _disegna_centrato_y(draw, (W - w_sfv) // 2, 358, sfv_txt, f_sfv, stroke_w=1)
 
-for k, v in [("libro_corrente", None), ("risultati_testo", []), ("coda_sessione", []), ("messaggio_ricerca", ""), ("campo_ricerca_val", ""), ("pulisci_ricerca", False)]:
-    if k not in st.session_state:
-        st.session_state[k] = v
+    # --- FASCIA 4 (BASE GRANDE E SPESSA: y 384..480) ---
+    y_l3 = 384
+    draw.line([(PAD_X, y_l3), (W - PAD_X, y_l3)], fill="black", width=5)
 
-def esegui_ricerca():
-    q_clean = st.session_state.campo_ricerca_val.strip()
-    if not q_clean:
-        st.session_state.messaggio_ricerca = "Inserisci un ISBN o un titolo/autore."
-        return
-    solo_cifre = q_clean.replace("-", "").replace(" ", "")
-    if len(solo_cifre) in [10, 13] and solo_cifre[:-1].isdigit():
-        st.session_state.risultati_testo = []
-        esistente = supabase.table("biblioteca").select("*").eq("isbn", solo_cifre).execute()
-        if esistente.data:
-            cod_es = esistente.data[0]["codice_collocazione"]
-            st.session_state.messaggio_ricerca = f"Volume già in catalogo con codice **{cod_es}**."
-            st.session_state.libro_corrente = esistente.data[0]
-            st.session_state.libro_corrente["prezzo"] = float(esistente.data[0].get("prezzo_copertina") or 0.0)
+    y_base_centro = (y_l3 + H) // 2
+    cod_cifrato = calcola_codice_cifrato(prezzo_acquisto, annata)
+    cod_txt, f_cod, _, _ = _adatta_testo(draw, cod_cifrato, 410, 64, 42, stroke_w=2)
+    _disegna_centrato_y(draw, PAD_X, y_base_centro, cod_txt, f_cod, stroke_w=2)
+
+    fmt_txt, f_fmt, w_fmt, _ = _adatta_testo(draw, formato, 340, 56, 34, stroke_w=2)
+    _disegna_centrato_y(draw, W - PAD_X - w_fmt, y_base_centro, fmt_txt, f_fmt, stroke_w=2)
+
+    # Conversione in bianco/nero puro ad alto contrasto (elimina grigi anti-aliasing sulla termica)
+    canvas_bw = canvas.convert("L").point(lambda p: 255 if p > 180 else 0).convert("RGB")
+
+    out_buf = io.BytesIO()
+    canvas_bw.save(out_buf, format="PNG", dpi=(203, 203))
+    out_buf.seek(0)
+    return out_buf.getvalue()
+
+def mostra_pulsante_stampa(lista_img_bytes: list[bytes], testo_pulsante: str = "Stampa Etichetta (50×30 mm)"):
+    """
+    Mostra un pulsante manuale che apre la finestra di stampa del browser/OS
+    con le etichette impaginate esattamente a 50x30 mm (una per pagina).
+    """
+    pagine_html = ""
+    for img_b in lista_img_bytes:
+        b64 = base64.b64encode(img_b).decode("ascii")
+        pagine_html += f'<div class="label-page"><img src="data:image/png;base64,{b64}" /></div>'
+
+    html_doc = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8" />
+        <style>
+            @page {{
+                size: 50mm 30mm;
+                margin: 0;
+            }}
+            html, body {{
+                margin: 0;
+                padding: 0;
+                background: transparent;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            }}
+            .no-print {{
+                padding: 2px 0;
+            }}
+            .btn-stampa {{
+                background-color: #5E2129;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 6px;
+                padding: 10px 18px;
+                font-size: 14px;
+                font-weight: 600;
+                cursor: pointer;
+                width: 100%;
+                transition: background-color 0.15s ease;
+            }}
+            .btn-stampa:hover {{
+                background-color: #48181E;
+            }}
+            .print-area {{
+                display: none;
+            }}
+            @media print {{
+                html, body {{
+                    width: 50mm;
+                    height: 30mm;
+                    background: #FFFFFF;
+                }}
+                .no-print {{
+                    display: none !important;
+                }}
+                .print-area {{
+                    display: block !important;
+                }}
+                .label-page {{
+                    width: 50mm;
+                    height: 30mm;
+                    margin: 0;
+                    padding: 0;
+                    overflow: hidden;
+                    page-break-after: always;
+                    break-after: page;
+                }}
+                .label-page:last-child {{
+                    page-break-after: auto;
+                    break-after: auto;
+                }}
+                .label-page img {{
+                    width: 50mm;
+                    height: 30mm;
+                    display: block;
+                    object-fit: contain;
+                    image-rendering: crisp-edges;
+                }}
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="no-print">
+            <button class="btn-stampa" onclick="window.print()">🖨️ {testo_pulsante}</button>
+        </div>
+        <div class="print-area">
+            {pagine_html}
+        </div>
+    </body>
+    </html>
+    """
+    components.html(html_doc, height=48)
+
+def carica_catalogo() -> pd.DataFrame:
+    res = supabase.table("vista_catalogo_completo").select("*").order("numero_sequenziale", nullsfirst=False).order("produttore").execute()
+    if not res.data:
+        return pd.DataFrame()
+    return pd.DataFrame(res.data)
+
+def carica_produttori() -> pd.DataFrame:
+    res = supabase.table("produttori").select("*").order("nome").execute()
+    return pd.DataFrame(res.data) if res.data else pd.DataFrame()
+
+def carica_etichette() -> pd.DataFrame:
+    res = supabase.table("etichette").select("*, produttori(nome)").order("nome_vino").execute()
+    if not res.data:
+        return pd.DataFrame()
+    righe = []
+    for e in res.data:
+        prod = e.get("produttori") or {}
+        righe.append({
+            "id": e["id"],
+            "produttore_id": e["produttore_id"],
+            "produttore": prod.get("nome", ""),
+            "nome_vino": e["nome_vino"],
+            "denominazione": e.get("denominazione") or "",
+            "tipologia": e["tipologia"],
+            "vitigni": e.get("vitigni") or "",
+            "codice_ean": e.get("codice_ean") or "",
+            "note_vinificazione": e.get("note_vinificazione") or "",
+        })
+    return pd.DataFrame(righe)
+
+def carica_movimenti() -> pd.DataFrame:
+    res = (
+        supabase.table("movimenti")
+        .select("*, lotti_cantina(numero_sequenziale, annata, formato, codice_interno, etichette(nome_vino, tipologia, produttori(nome)))")
+        .order("data_movimento", desc=True)
+        .order("id", desc=True)
+        .execute()
+    )
+    if not res.data:
+        return pd.DataFrame()
+    righe = []
+    for m in res.data:
+        lotto = m.get("lotti_cantina") or {}
+        etichetta = lotto.get("etichette") or {}
+        produttore = etichetta.get("produttori") or {}
+        righe.append({
+            "id": m["id"],
+            "Data": m["data_movimento"],
+            "Tipo": m["tipo_movimento"],
+            "Quantità": m["quantita"],
+            "N° Seq.": lotto.get("numero_sequenziale"),
+            "Produttore": produttore.get("nome", ""),
+            "Vino": etichetta.get("nome_vino", ""),
+            "Tipologia": etichetta.get("tipologia", ""),
+            "Annata": lotto.get("annata", ""),
+            "Codice SFV": lotto.get("codice_interno", ""),
+            "Occasione": m.get("occasione") or "",
+            "Valutazione": m.get("valutazione"),
+            "Note": m.get("note_degustazione") or "",
+        })
+    return pd.DataFrame(righe)
+
+def registra_movimento(lotto_id: int, tipo: str, quantita: int, data_mov: date, occasione: str = "", valutazione: int = None, note: str = ""):
+    payload = {
+        "lotto_id": int(lotto_id),
+        "tipo_movimento": tipo,
+        "quantita": int(quantita),
+        "data_movimento": data_mov.isoformat(),
+        "occasione": occasione.strip() or None,
+        "valutazione": int(valutazione) if valutazione and valutazione >= 50 else None,
+        "note_degustazione": note.strip() or None,
+    }
+    supabase.table("movimenti").insert(payload).execute()
+
+def aggiorna_movimento(mov_id: int, data_mov: date, occasione: str = "", valutazione: int = None, note: str = ""):
+    payload = {
+        "data_movimento": data_mov.isoformat(),
+        "occasione": occasione.strip() or None,
+        "valutazione": int(valutazione) if valutazione and valutazione >= 50 else None,
+        "note_degustazione": note.strip() or None,
+    }
+    supabase.table("movimenti").update(payload).eq("id", int(mov_id)).execute()
+
+# ============================================================================
+# SIDEBAR E TESTATA
+# ============================================================================
+with st.sidebar:
+    st.markdown("### S · F · V")
+    st.caption("Situazione Fermentazione Visione")
+    st.divider()
+    sezione = st.radio(
+        "Navigazione",
+        [
+            "Panoramica Cantina",
+            "Banco Laser",
+            "Catalogo Cantina",
+            "Nuovo Vino / Produttore",
+            "Gestione & Modifica Schede",
+            "Quaderno Degustazioni",
+            "Esportazione & Backup",
+        ],
+        label_visibility="collapsed",
+    )
+    st.divider()
+    st.caption("Legenda Fascia Cifrata:")
+    st.caption("A <20€ · B <30€ ... I <100€")
+    st.caption("A1 <110€ ... A10 <200€ · B1 <210€")
+
+st.markdown("""
+<div class="sfv-header">
+    <div class="sfv-title">Situazione Fermentazione Visione</div>
+    <div class="sfv-subtitle">libera, spontanea, eversiva — Archivio personale della collezione enologica</div>
+</div>
+""", unsafe_allow_html=True)
+
+df_cat = carica_catalogo()
+
+# ============================================================================
+# 1. PANORAMICA CANTINA
+# ============================================================================
+if sezione == "Panoramica Cantina":
+    if df_cat.empty:
+        st.info("L'archivio è attualmente vuoto. Vai su **Nuovo Vino / Produttore** per registrare la tua prima bottiglia.")
+    else:
+        df_giac = df_cat[df_cat["quantita_attuale"] > 0]
+
+        tot_bottiglie = int(df_giac["quantita_attuale"].sum())
+        tot_etichette = int(df_giac["etichetta_id"].nunique())
+        tot_produttori = int(df_giac["produttore_id"].nunique())
+        pronte_bere = int(df_giac[df_giac["finestra_beva"] == "Pronto ora"]["quantita_attuale"].sum())
+
+        valore_attuale_cantina = float(df_giac["valore_giacenza_attuale"].sum())
+        valore_totale_acquisto = float(df_cat["valore_totale_acquistato"].sum())
+        valore_medio_bottiglia = (valore_attuale_cantina / tot_bottiglie) if tot_bottiglie > 0 else 0.0
+
+        st.subheader("Consistenza Fisica")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Bottiglie in Cantina", f"{tot_bottiglie}")
+        c2.metric("Etichette Presenti", f"{tot_etichette}")
+        c3.metric("Produttori", f"{tot_produttori}")
+        c4.metric("Pronte da Bere", f"{pronte_bere}")
+
+        st.subheader("Valorizzazione (su Prezzo di Acquisto)")
+        e1, e2, e3 = st.columns(3)
+        e1.metric("Valore Attuale della Cantina", f"€ {valore_attuale_cantina:,.2f}")
+        e2.metric("Valore Totale di Acquisto Storico", f"€ {valore_totale_acquisto:,.2f}")
+        e3.metric("Valore Medio per Bottiglia", f"€ {valore_medio_bottiglia:,.2f}")
+
+        st.divider()
+        g1, g2 = st.columns(2)
+        with g1:
+            st.markdown("**Distribuzione per Tipologia (bottiglie)**")
+            if not df_giac.empty:
+                by_tip = df_giac.groupby("tipologia")["quantita_attuale"].sum().sort_values(ascending=False)
+                st.bar_chart(by_tip, color="#5E2129")
+        with g2:
+            st.markdown("**Distribuzione per Regione (bottiglie)**")
+            if not df_giac.empty:
+                df_reg = df_giac.copy()
+                df_reg["regione"] = df_reg["regione"].fillna("Non specificata")
+                by_reg = df_reg.groupby("regione")["quantita_attuale"].sum().sort_values(ascending=False).head(10)
+                st.bar_chart(by_reg, color="#7A5C43")
+
+        st.markdown("**Ultimi Movimenti Registrati**")
+        df_mov = carica_movimenti()
+        if not df_mov.empty:
+            st.dataframe(
+                df_mov[["Data", "Tipo", "Quantità", "N° Seq.", "Produttore", "Vino", "Annata", "Occasione"]].head(8),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+# ============================================================================
+# 2. BANCO LASER (CARICO / SCARICO RAPIDO + STAMPA ETICHETTE IN DIFFERITA)
+# ============================================================================
+elif sezione == "Banco Laser":
+    st.subheader("Banco Laser — Scansione Rapida")
+    st.caption("Posiziona il cursore nel campo sottostante e leggi il codice interno SFV-XXXX, il Numero Sequenziale oppure il codice EAN commerciale.")
+
+    codice_letto = st.text_input(
+        "Codice a barre (SFV-XXXX, Numero Sequenziale o EAN)",
+        placeholder="Spara con il lettore NETUM C750 oppure digita il codice/numero e premi Invio...",
+        key="input_laser",
+    ).strip()
+
+    if codice_letto:
+        if df_cat.empty:
+            st.warning("Nessun vino in archivio. Registra prima una bottiglia nella sezione Nuovo Vino.")
         else:
-            dati = cerca_libro_da_isbn(solo_cifre)
-            st.session_state.libro_corrente = dati
-            if dati.get("titolo"):
-                st.session_state.messaggio_ricerca = f"Trovato su **{dati['fonte']}**: **{dati['titolo']}**"
+            match_sfv = df_cat[df_cat["codice_interno"].str.upper() == codice_letto.upper()]
+            match_ean = df_cat[df_cat["codice_ean"].fillna("") == codice_letto]
+            match_seq = pd.DataFrame()
+            if codice_letto.isdigit():
+                match_seq = df_cat[df_cat["numero_sequenziale"].fillna(-1).astype(int) == int(codice_letto)]
+
+            if not match_sfv.empty:
+                risultati = match_sfv
+            elif not match_seq.empty:
+                risultati = match_seq
             else:
-                st.session_state.messaggio_ricerca = f"Nessun dato online per ISBN `{solo_cifre}`: compila manualmente."
-        st.session_state.pulisci_ricerca = True
-    else:
-        st.session_state.libro_corrente = None
-        risultati = cerca_libri_da_testo(q_clean)
-        st.session_state.risultati_testo = risultati
-        st.session_state.messaggio_ricerca = f"Trovati **{len(risultati)}** risultati per '{q_clean}'." if risultati else f"Nessun libro trovato per '{q_clean}'."
+                risultati = match_ean
 
-tab_scan, tab_etichette, tab_archivio, tab_categorie = st.tabs(["🔫 Acquisizione Rapida", "🏷️ Stampa Etichette (50×30 mm)", "📖 Archivio & Analisi", "⚙️ Gestione Categorie"])
+            if risultati.empty:
+                st.warning(f"Codice o numero **{codice_letto}** non trovato in archivio.")
+                st.info("Vai nella sezione **Nuovo Vino / Produttore** (oppure in **Gestione & Modifica Schede**) per associarlo a un vino.")
+            else:
+                if len(risultati) > 1:
+                    st.info(f"Trovate **{len(risultati)} bottiglie/annate** collegate a questo codice:")
 
-with tab_scan:
-    if st.session_state.pulisci_ricerca:
-        st.session_state.campo_ricerca_val = ""
-        st.session_state.pulisci_ricerca = False
+                for _, row in risultati.iterrows():
+                    with st.container(border=True):
+                        col_info, col_azioni = st.columns([2, 1])
+                        with col_info:
+                            colore = TIPOLOGIE_COLORI.get(row["tipologia"], "#5E2129")
+                            seq_badge = f'<span class="badge-seq">N° {int(row["numero_sequenziale"])}</span>' if pd.notna(row["numero_sequenziale"]) else ""
+                            cod_cifr = calcola_codice_cifrato(row["prezzo_acquisto"], row["annata"])
+                            st.markdown(
+                                f'{seq_badge}'
+                                f'<span class="badge-seq">{cod_cifr}</span>'
+                                f'<span class="badge-tipologia" style="background-color:{colore};">{row["tipologia"]}</span> '
+                                f'**{row["codice_interno"]}**',
+                                unsafe_allow_html=True,
+                            )
+                            st.markdown(f"### {row['produttore']} — {row['nome_vino']} ({row['annata']})")
+                            alc_txt = f"{row['grado_alcolico']}% Vol." if pd.notna(row["grado_alcolico"]) else "Grado n.d."
+                            pos_txt = " / ".join(filter(None, [row["stanza"], row["scaffale"], row["ripiano"]]))
+                            st.write(f"**Formato:** {row['formato']} · **Alcol:** {alc_txt} · **Prezzo acquisto:** € {row['prezzo_acquisto']:.2f}")
+                            st.write(f"**Collocazione:** {pos_txt or 'Non assegnata'}")
 
-    col_b1, col_b2, col_b3 = st.columns([2.6, 0.7, 1])
-    with col_b1:
-        st.text_input("Ricerca", key="campo_ricerca_val", placeholder="Spara o digita ISBN, oppure Titolo/Autore e Invio...", label_visibility="collapsed", on_change=esegui_ricerca)
-    with col_b2:
-        if st.button("🔍 Cerca", use_container_width=True):
-            esegui_ricerca()
-            st.rerun()
-    with col_b3:
-        if st.button("✍️ Scheda Vuota", use_container_width=True):
-            m0 = list(TASSONOMIA.keys())[0]
-            s0 = list(TASSONOMIA[m0].keys())[0]
-            st.session_state.risultati_testo = []
-            st.session_state.messaggio_ricerca = ""
-            st.session_state.pulisci_ricerca = True
-            st.session_state.libro_corrente = {"isbn": "", "titolo": "", "autore": "", "editore": "", "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": "", "macro_categoria": m0, "sotto_categoria": s0, "stato_lettura": "Da leggere", "scaffale": "", "note_lettura": ""}
-            st.rerun()
+                        with col_azioni:
+                            st.metric("Giacenza Attuale", f"{int(row['quantita_attuale'])} bt.")
+                            b1, b2 = st.columns(2)
+                            with b1:
+                                if st.button("−1 Stappa", key=f"stappa_{row['lotto_id']}", type="primary", disabled=row["quantita_attuale"] <= 0, use_container_width=True):
+                                    registra_movimento(row["lotto_id"], "STAPPATA", 1, date.today(), "Scarico rapido Banco Laser")
+                                    st.success("Bottiglia stappata registrata.")
+                                    st.rerun()
+                            with b2:
+                                if st.button("+1 Carica", key=f"carica_{row['lotto_id']}", use_container_width=True):
+                                    registra_movimento(row["lotto_id"], "CARICO", 1, date.today(), "Carico rapido Banco Laser")
+                                    st.success("Bottiglia aggiunta.")
+                                    st.rerun()
 
-    if st.session_state.messaggio_ricerca:
-        st.info(st.session_state.messaggio_ricerca)
-
-    if st.session_state.risultati_testo:
-        st.markdown("#### Risultati trovati online:")
-        for idx, item in enumerate(st.session_state.risultati_testo):
-            rc1, rc2 = st.columns([4, 1])
-            rc1.markdown(f"**{item['titolo']}** — {item['autore']} ({item['editore']}, {item['anno']}) · ISBN: `{item['isbn'] or 'N/D'}` · *[{item.get('fonte', '')}]*")
-            if rc2.button("Seleziona", key=f"sel_{idx}", use_container_width=True):
-                st.session_state.libro_corrente = item
-                st.session_state.risultati_testo = []
-                st.session_state.messaggio_ricerca = ""
-                st.session_state.pulisci_ricerca = True
-                st.rerun()
-        st.divider()
-
-    if not st.session_state.libro_corrente and not st.session_state.risultati_testo:
-        imposta_autofocus()
-
-    col_sx, col_dx = st.columns([0.65, 0.35], gap="large")
-    with col_sx:
-        if st.session_state.libro_corrente is not None:
-            libro = st.session_state.libro_corrente
-            st.subheader("Scheda Volume")
-            c_img, c_meta = st.columns([1, 3])
-            with c_img:
-                if libro.get("copertina_url"):
-                    st.image(libro["copertina_url"], width=120)
-                else:
-                    st.caption("Nessuna copertina")
-                if st.button("❌ Annulla", use_container_width=True):
-                    st.session_state.libro_corrente = None
-                    st.session_state.messaggio_ricerca = ""
-                    st.rerun()
-            with c_meta:
-                macro_list = list(TASSONOMIA.keys())
-                def_m = libro.get("macro_categoria") if libro.get("macro_categoria") in macro_list else macro_list[0]
-                mc1, mc2 = st.columns(2)
-                macro_sel = mc1.selectbox("Macro-categoria *", options=macro_list, index=macro_list.index(def_m))
-                sotto_list = list(TASSONOMIA[macro_sel].keys())
-                def_s = libro.get("sotto_categoria") if libro.get("sotto_categoria") in sotto_list else sotto_list[0]
-                sotto_sel = mc2.selectbox("Sotto-categoria *", options=sotto_list, index=sotto_list.index(def_s))
-                cod_prop = libro.get("codice_collocazione") or calcola_prossimo_codice(macro_sel, sotto_sel)
-
-                with st.form("form_salva_volume"):
-                    r1a, r1b = st.columns([2, 1])
-                    titolo = r1a.text_input("Titolo *", value=libro.get("titolo", ""))
-                    cod_col = r1b.text_input("Codice Collocazione *", value=cod_prop)
-                    r2a, r2b, r2c = st.columns([2, 2, 1])
-                    autore = r2a.text_input("Autore", value=libro.get("autore", ""))
-                    editore = r2b.text_input("Editore", value=libro.get("editore", ""))
-                    anno = r2c.text_input("Anno", value=str(libro.get("anno", "")))
-                    r3a, r3b, r3c = st.columns([1, 1, 1])
-                    prezzo = r3a.number_input("Prezzo (€)", min_value=0.0, step=0.50, value=float(libro.get("prezzo", 0.0)), format="%.2f")
-                    def_st = libro.get("stato_lettura") if libro.get("stato_lettura") in STATI_LETTURA else "Da leggere"
-                    stato_let = r3b.selectbox("Stato lettura", options=STATI_LETTURA, index=STATI_LETTURA.index(def_st))
-                    scaffale = r3c.text_input("Scaffale", value=libro.get("scaffale", ""), placeholder="Es. Studio A2")
-                    isbn_val = st.text_input("ISBN (opzionale)", value=libro.get("isbn", ""))
-                    note = st.text_area("Note di lettura", value=libro.get("note_lettura", ""), height=80)
-
-                    if st.form_submit_button("💾 Salva in Archivio", type="primary", use_container_width=True):
-                        if not titolo.strip() or not cod_col.strip():
-                            st.error("Titolo e Codice Collocazione obbligatori.")
-                        else:
-                            rec = {"codice_collocazione": cod_col.strip().upper(), "isbn": isbn_val.strip() or None, "titolo": titolo.strip(), "autore": autore.strip(), "editore": editore.strip(), "anno": anno.strip(), "pagine": int(libro.get("pagine") or 0), "macro_categoria": macro_sel, "sotto_categoria": sotto_sel, "prezzo_copertina": prezzo, "stato_lettura": stato_let, "scaffale": scaffale.strip(), "note_lettura": note.strip(), "copertina_url": libro.get("copertina_url", ""), "etichetta_stampata": False}
-                            try:
-                                if libro.get("id"):
-                                    supabase.table("biblioteca").update(rec).eq("id", libro["id"]).execute()
+                        if int(row["quantita_attuale"]) <= 0:
+                            with st.expander("Aggiungi / Modifica Note di Degustazione (bottiglia già stappata)", expanded=True):
+                                res_st = (
+                                    supabase.table("movimenti")
+                                    .select("*")
+                                    .eq("lotto_id", int(row["lotto_id"]))
+                                    .eq("tipo_movimento", "STAPPATA")
+                                    .order("id", desc=True)
+                                    .limit(1)
+                                    .execute()
+                                )
+                                if res_st.data:
+                                    mov_st = res_st.data[0]
+                                    with st.form(f"form_note_stappata_{row['lotto_id']}"):
+                                        d_init = date.fromisoformat(mov_st["data_movimento"]) if mov_st.get("data_movimento") else date.today()
+                                        f1, f2, f3 = st.columns([1, 2, 1])
+                                        data_s = f1.date_input("Data degustazione", value=d_init, key=f"ds_{row['lotto_id']}")
+                                        occ_s = f2.text_input("Occasione / Compagnia", value=mov_st.get("occasione") or "", key=f"os_{row['lotto_id']}")
+                                        val_init = int(mov_st["valutazione"]) if mov_st.get("valutazione") else 0
+                                        val_s = f3.number_input("Valutazione (50-100, 0 = nessuna)", min_value=0, max_value=100, value=val_init, key=f"vs_{row['lotto_id']}")
+                                        note_s = st.text_area("Note di degustazione", value=mov_st.get("note_degustazione") or "", key=f"ns_{row['lotto_id']}")
+                                        if st.form_submit_button("Salva Note Degustazione", type="primary"):
+                                            aggiorna_movimento(mov_st["id"], data_s, occ_s, val_s if val_s >= 50 else None, note_s)
+                                            st.success("Note di degustazione salvate nel Quaderno Degustazioni.")
+                                            st.rerun()
                                 else:
-                                    supabase.table("biblioteca").insert(rec).execute()
-                                st.session_state.coda_sessione = [rec] + [x for x in st.session_state.coda_sessione if x["codice_collocazione"] != rec["codice_collocazione"]]
-                                st.session_state.libro_corrente = None
-                                st.session_state.messaggio_ricerca = ""
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"Errore salvataggio: {e}")
-        else:
-            st.info("Spara un **ISBN** con il lettore (cerca su Google Books, OpenLibrary, OPAC SBN e ISBNsearch), digita **Titolo/Autore**, oppure apri una **Scheda Vuota**.")
+                                    st.info("Questa bottiglia ha giacenza 0 senza un movimento di stappatura registrato. Usa **+1 Carica** e poi registra la degustazione.")
+                        else:
+                            with st.expander("Stappa con note di degustazione (o registra movimento)"):
+                                with st.form(f"form_mov_{row['lotto_id']}"):
+                                    f1, f2, f3 = st.columns(3)
+                                    tipo_m = f1.selectbox("Movimento", ["STAPPATA", "CARICO", "CESSIONE"], key=f"tm_{row['lotto_id']}")
+                                    qta_m = f2.number_input("Quantità", min_value=1, value=1, step=1, key=f"qm_{row['lotto_id']}")
+                                    data_m = f3.date_input("Data", value=date.today(), key=f"dm_{row['lotto_id']}")
+                                    f4, f5 = st.columns([2, 1])
+                                    occ_m = f4.text_input("Occasione / Compagnia", key=f"oc_{row['lotto_id']}")
+                                    val_m = f5.number_input("Valutazione (50-100, 0 = nessuna)", min_value=0, max_value=100, value=0, key=f"vl_{row['lotto_id']}")
+                                    note_m = st.text_area("Note di degustazione", key=f"nt_{row['lotto_id']}")
+                                    if st.form_submit_button("Salva Movimento", type="primary"):
+                                        if tipo_m in ["STAPPATA", "CESSIONE"] and qta_m > row["quantita_attuale"]:
+                                            st.error("Quantità superiore alla giacenza disponibile.")
+                                        else:
+                                            registra_movimento(row["lotto_id"], tipo_m, qta_m, data_m, occ_m, val_m if val_m >= 50 else None, note_m)
+                                            st.success("Movimento e note salvati.")
+                                            st.rerun()
 
-    with col_dx:
-        st.subheader("Coda di Sessione")
-        if not st.session_state.coda_sessione:
-            st.caption("Nessun volume registrato in questa sessione.")
-        else:
-            for item in st.session_state.coda_sessione[:10]:
-                st.markdown(f'<div class="session-card"><strong>{item["codice_collocazione"]}</strong> · <small>{item["sotto_categoria"]}</small><br><span>{item["titolo"]}</span><br><small style="color:#555;">{item["autore"]} — € {item["prezzo_copertina"]:.2f}</small></div>', unsafe_allow_html=True)
+    st.divider()
+    st.subheader("Stampa Etichette (50×30 mm) — In Differita / Ristampa")
+    st.caption("Seleziona una singola bottiglia o un blocco di bottiglie e invia direttamente alla finestra di stampa del sistema (1 etichetta per pagina 50×30 mm).")
+    if not df_cat.empty:
+        tab_et_singola, tab_et_blocco = st.tabs(["Stampa Singola Bottiglia", "Stampa Blocco Etichette"])
 
-with tab_etichette:
-    st.subheader("Centro Stampa Etichette Termiche (50 × 30 mm)")
-    df_et = pd.DataFrame(supabase.table("biblioteca").select("*").order("created_at", desc=True).execute().data)
-    if df_et.empty:
-        st.info("Nessun volume presente in archivio.")
-    else:
-        cf1, cf2, cf3 = st.columns([1, 1, 2])
-        solo_non_stampate = cf1.checkbox("Solo da stampare", value=True)
-        tipo_cod = cf2.radio("Formato codice:", options=["Codice a Barre", "QR Code"], horizontal=True)
-        df_filt = df_et[~df_et["etichetta_stampata"]] if solo_non_stampate else df_et
+        with tab_et_singola:
+            opzioni_etichette = {}
+            for _, r in df_cat.iterrows():
+                seq_s = int(r["numero_sequenziale"]) if pd.notna(r["numero_sequenziale"]) else "-"
+                cifr_s = calcola_codice_cifrato(r["prezzo_acquisto"], r["annata"])
+                chiave = f"N° {seq_s} | {cifr_s} | {r['codice_interno']} | {r['produttore']} — {r['nome_vino']} ({r['formato']})"
+                opzioni_etichette[chiave] = r
 
-        if df_filt.empty:
-            st.success("Tutte le etichette risultano già stampate.")
-        else:
-            df_filt = df_filt.copy()
-            df_filt["label_sel"] = df_filt["codice_collocazione"] + " | " + df_filt["sotto_categoria"] + " — " + df_filt["titolo"]
-            opzioni = df_filt["label_sel"].tolist()
-            selezionati = cf3.multiselect("Volumi da stampare:", options=opzioni, default=opzioni)
+            scelta_et = st.selectbox("Seleziona la bottiglia da stampare", list(opzioni_etichette.keys()))
+            riga_et = opzioni_etichette[scelta_et]
+            img_bytes = genera_etichetta_niimbot(
+                codice_sfv=riga_et["codice_interno"],
+                num_seq=riga_et["numero_sequenziale"],
+                produttore=riga_et["produttore"],
+                nome_vino=riga_et["nome_vino"],
+                denominazione=riga_et.get("denominazione") or "",
+                annata=riga_et["annata"],
+                prezzo_acquisto=riga_et["prezzo_acquisto"],
+                formato=riga_et["formato"],
+            )
+            col_img, col_prn = st.columns([1.1, 1])
+            with col_img:
+                st.image(img_bytes, caption="Anteprima Etichetta (50×30 mm)")
+            with col_prn:
+                mostra_pulsante_stampa([img_bytes], "Stampa Etichetta (50×30 mm)")
 
-            if selezionati:
-                righe_st = df_filt[df_filt["label_sel"].isin(selezionati)]
-                if st.button("✅ Segna selezionate come GIÀ STAMPATE"):
-                    supabase.table("biblioteca").update({"etichetta_stampata": True}).in_("id", righe_st["id"].tolist()).execute()
-                    st.rerun()
+        with tab_et_blocco:
+            df_presenti = df_cat[df_cat["quantita_attuale"] > 0]
+            if df_presenti.empty:
+                st.info("Nessuna bottiglia presente in cantina.")
+            else:
+                opzioni_multi = {}
+                for _, r in df_presenti.iterrows():
+                    seq_s = int(r["numero_sequenziale"]) if pd.notna(r["numero_sequenziale"]) else "-"
+                    cifr_s = calcola_codice_cifrato(r["prezzo_acquisto"], r["annata"])
+                    lbl = f"N° {seq_s} | {cifr_s} | {r['produttore']} — {r['nome_vino']}"
+                    opzioni_multi[lbl] = r
 
-                cards = []
-                for _, row in righe_st.iterrows():
-                    cod = row["codice_collocazione"]
-                    cat_b = f"{row['macro_categoria']} · {row['sotto_categoria']}".upper()
-                    aut = row["autore"] or ""
-                    aut_s = (aut[:24] + "..") if len(aut) > 26 else aut
-                    tit = row["titolo"] or ""
-                    tit_s = (tit[:42] + "..") if len(tit) > 44 else tit
-                    prz = row["prezzo_copertina"]
-                    prz_s = f"€{float(prz):.2f}" if prz else ""
-                    meta_b = " · ".join([x for x in [str(row["anno"] or ""), prz_s] if x])
+                selezionate = st.multiselect(
+                    "Seleziona le bottiglie da stampare in blocco",
+                    list(opzioni_multi.keys()),
+                )
+                tutte_presenti = st.checkbox("Seleziona tutte le bottiglie attualmente presenti in cantina")
 
-                    if tipo_cod == "Codice a Barre":
-                        b64 = genera_barcode_b64(cod)
-                        cards.append(
-                            f'<div class="label-50x30"><div class="top-header">'
-                            f'<div class="coll-title">situazione parola visione</div>'
-                            f'<div class="coll-sub">inquieta, necessaria, sovversiva</div></div>'
-                            f'<div class="cat-bar">{cat_b}</div><div class="mid-row-bar">'
-                            f'<div class="code-left">{cod}</div><div class="text-right">'
-                            f'<div class="author-line">{aut_s}</div><div class="title-line">{tit_s}</div></div></div>'
-                            f'<div class="bottom-bar-row"><img src="data:image/png;base64,{b64}" class="barcode-img"/>'
-                            f'<div class="bottom-meta">{meta_b}</div></div></div>'
+                righe_da_stampare = list(opzioni_multi.values()) if tutte_presenti else [opzioni_multi[k] for k in selezionate]
+                if righe_da_stampare:
+                    lista_imgs = [
+                        genera_etichetta_niimbot(
+                            codice_sfv=r["codice_interno"],
+                            num_seq=r["numero_sequenziale"],
+                            produttore=r["produttore"],
+                            nome_vino=r["nome_vino"],
+                            denominazione=r.get("denominazione") or "",
+                            annata=r["annata"],
+                            prezzo_acquisto=r["prezzo_acquisto"],
+                            formato=r["formato"],
                         )
-                    else:
-                        q64 = genera_qr_b64(cod)
-                        cards.append(
-                            f'<div class="label-50x30"><div class="top-header">'
-                            f'<div class="coll-title">situazione parola visione</div>'
-                            f'<div class="coll-sub">inquieta, necessaria, sovversiva</div></div>'
-                            f'<div class="main-body"><div class="left-qr"><img src="data:image/png;base64,{q64}"/></div>'
-                            f'<div class="right-info"><div class="cat-bar-qr">{cat_b}</div>'
-                            f'<div class="code-big">{cod}</div><div class="author-line">{aut_s}</div>'
-                            f'<div class="title-line">{tit_s}</div><div class="bottom-meta">{meta_b}</div></div></div></div>'
-                        )
+                        for r in righe_da_stampare
+                    ]
+                    st.caption(f"Pronte **{len(lista_imgs)}** etichette da inviare in stampa.")
+                    mostra_pulsante_stampa(lista_imgs, f"Stampa {len(lista_imgs)} Etichette (50×30 mm)")
 
-                css_lines = [
-                    "@page { size: 50mm 30mm; margin: 0; }",
-                    "* { color: #000000 !important; -webkit-font-smoothing: none !important; }",
-                    "body { margin: 0; padding: 10px; font-family: Arial, sans-serif; background: #eee; }",
-                    ".toolbar { margin-bottom: 12px; }",
-                    ".btn-print { background: #9E2A2B; color: #fff !important; border: none; padding: 8px 16px; font-size: 13px; font-weight: bold; border-radius: 4px; cursor: pointer; }",
-                    ".preview-container { display: flex; flex-wrap: wrap; gap: 8px; }",
-                    ".label-50x30 { width: 50mm; height: 30mm; background: #fff; border: 1px solid #000; box-sizing: border-box; padding: 1mm 1.5mm; display: flex; flex-direction: column; justify-content: space-between; page-break-after: always; overflow: hidden; }",
-                    ".top-header { text-align: center; border-bottom: 0.4mm solid #000; padding-bottom: 0.4mm; }",
-                    ".coll-title { font-size: 8.4pt; font-weight: 900; line-height: 1.05; letter-spacing: 0.1px; }",
-                    ".coll-sub { font-size: 5.6pt; font-weight: 700; line-height: 1.1; margin-top: 0.2mm; }",
-                    ".cat-bar { border-bottom: 0.35mm solid #000; font-size: 5.4pt; font-weight: 900; padding: 0.3mm 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }",
-                    ".cat-bar-qr { border-bottom: 0.35mm solid #000; font-size: 5.2pt; font-weight: 900; padding-bottom: 0.2mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
-                    ".mid-row-bar { display: flex; align-items: center; justify-content: space-between; gap: 1.5mm; flex: 1; padding: 0.3mm 0; }",
-                    ".code-left { font-size: 11.5pt; font-weight: 900; white-space: nowrap; }",
-                    ".text-right { flex: 1; overflow: hidden; }",
-                    ".bottom-bar-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 1mm; }",
-                    ".barcode-img { height: 5.6mm; max-width: 30mm; object-fit: contain; image-rendering: pixelated; }",
-                    ".main-body { display: flex; flex: 1; align-items: stretch; margin-top: 0.4mm; }",
-                    ".left-qr { width: 16mm; display: flex; align-items: center; justify-content: center; padding-right: 1.2mm; }",
-                    ".left-qr img { width: 15mm; height: 15mm; image-rendering: pixelated; }",
-                    ".right-info { flex: 1; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }",
-                    ".code-big { font-size: 11.5pt; font-weight: 900; line-height: 1.05; }",
-                    ".author-line { font-size: 6.4pt; font-weight: 900; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; }",
-                    ".title-line { font-size: 6pt; font-weight: 600; line-height: 1.1; max-height: 6.6mm; overflow: hidden; }",
-                    ".bottom-meta { font-size: 5.8pt; text-align: right; font-weight: 900; white-space: nowrap; }",
-                    "@media print { body { background: none; padding: 0; } .toolbar { display: none; } .preview-container { display: block; } .label-50x30 { border: none; margin: 0; } }"
-                ]
-                css_stampa = "\n".join(css_lines)
-                html_stampa = f'<!DOCTYPE html><html><head><style>{css_stampa}</style></head><body><div class="toolbar"><button class="btn-print" onclick="window.print()">🖨️ Apri Finestra di Stampa (50×30 mm)</button></div><div class="preview-container">{"".join(cards)}</div></body></html>'
-                components.html(html_stampa, height=450, scrolling=True)
-
-with tab_archivio:
-    df = pd.DataFrame(supabase.table("biblioteca").select("*").order("codice_collocazione").execute().data)
-    if df.empty:
-        st.info("L'archivio è vuoto.")
+# ============================================================================
+# 3. CATALOGO CANTINA
+# ============================================================================
+elif sezione == "Catalogo Cantina":
+    st.subheader("Esplorazione Catalogo")
+    if df_cat.empty:
+        st.info("Nessun vino presente in archivio.")
     else:
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Volumi Totali", len(df))
-        m2.metric("Valore di Copertina", f"€ {df['prezzo_copertina'].fillna(0).sum():,.2f}")
-        m3.metric("Volumi Letti", f"{len(df[df['stato_lettura'] == 'Letto'])} / {len(df)}")
-        m4.metric("Da Etichettare", len(df[~df["etichetta_stampata"]]))
-        st.divider()
+        f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
+        cerca = f1.text_input("Cerca N° seq., produttore, vino, vitigno o codice")
+        filtro_tip = f2.multiselect("Tipologia", sorted(df_cat["tipologia"].dropna().unique()))
+        filtro_reg = f3.multiselect("Regione", sorted(df_cat["regione"].dropna().unique()))
+        solo_disp = f4.checkbox("Solo bottiglie presenti (> 0)", value=True)
 
-        f1, f2, f3, f4 = st.columns([2, 1.2, 1.2, 1])
-        q_ric = f1.text_input("🔍 Cerca titolo, autore, codice, ISBN, scaffale o note")
-        f_macro = f2.multiselect("Macro-categoria", options=sorted(df["macro_categoria"].dropna().unique()))
-        f_sotto = f3.multiselect("Sotto-categoria", options=sorted(df["sotto_categoria"].dropna().unique()))
-        f_stato = f4.multiselect("Stato lettura", options=STATI_LETTURA)
-
-        df_view = df.copy()
-        if q_ric:
+        df_view = df_cat.copy()
+        if solo_disp:
+            df_view = df_view[df_view["quantita_attuale"] > 0]
+        if filtro_tip:
+            df_view = df_view[df_view["tipologia"].isin(filtro_tip)]
+        if filtro_reg:
+            df_view = df_view[df_view["regione"].isin(filtro_reg)]
+        if cerca:
+            q = cerca.lower()
             mask = (
-                df_view["titolo"].str.contains(q_ric, case=False, na=False) |
-                df_view["autore"].str.contains(q_ric, case=False, na=False) |
-                df_view["codice_collocazione"].str.contains(q_ric, case=False, na=False) |
-                df_view["isbn"].str.contains(q_ric, case=False, na=False) |
-                df_view["scaffale"].str.contains(q_ric, case=False, na=False) |
-                df_view["note_lettura"].str.contains(q_ric, case=False, na=False)
+                df_view["produttore"].str.lower().str.contains(q, na=False)
+                | df_view["nome_vino"].str.lower().str.contains(q, na=False)
+                | df_view["vitigni"].str.lower().str.contains(q, na=False)
+                | df_view["codice_interno"].str.lower().str.contains(q, na=False)
+                | df_view["codice_ean"].str.lower().str.contains(q, na=False)
+                | df_view["numero_sequenziale"].fillna(-1).astype(int).astype(str).str.contains(q, na=False)
             )
             df_view = df_view[mask]
-        if f_macro:
-            df_view = df_view[df_view["macro_categoria"].isin(f_macro)]
-        if f_sotto:
-            df_view = df_view[df_view["sotto_categoria"].isin(f_sotto)]
-        if f_stato:
-            df_view = df_view[df_view["stato_lettura"].isin(f_stato)]
 
-        colonne_tab = ["codice_collocazione", "macro_categoria", "sotto_categoria", "titolo", "autore", "editore", "anno", "prezzo_copertina", "stato_lettura", "scaffale", "note_lettura", "isbn"]
-        st.dataframe(df_view[colonne_tab], use_container_width=True, hide_index=True, column_config={"codice_collocazione": "Codice", "macro_categoria": "Macro", "sotto_categoria": "Categoria", "titolo": "Titolo", "autore": "Autore", "editore": "Editore", "anno": "Anno", "prezzo_copertina": st.column_config.NumberColumn("Prezzo", format="€ %.2f"), "stato_lettura": "Stato", "scaffale": "Scaffale", "note_lettura": "Note", "isbn": "ISBN"})
+        df_view["codice_cifrato"] = df_view.apply(lambda r: calcola_codice_cifrato(r["prezzo_acquisto"], r["annata"]), axis=1)
 
-        st.divider()
-        a1, a2, a3 = st.columns([2, 1, 1])
-        codici_disp = df_view["codice_collocazione"].tolist()
-        if codici_disp:
-            cod_sel = a1.selectbox("Seleziona volume:", options=codici_disp)
-            if a2.button("✏️ Carica in Modifica", use_container_width=True):
-                riga = df[df["codice_collocazione"] == cod_sel].iloc[0].to_dict()
-                riga["prezzo"] = float(riga.get("prezzo_copertina") or 0.0)
-                st.session_state.libro_corrente = riga
-                st.info("Volume caricato in **Acquisizione Rapida**.")
-            if a3.button("🗑️ Elimina Volume", use_container_width=True):
-                supabase.table("biblioteca").delete().eq("codice_collocazione", cod_sel).execute()
-                st.rerun()
+        vista_tipo = st.radio("Visualizzazione", ["Tabella Compatta", "Schede Dettaglio"], horizontal=True)
+        tot_bt_view = int(df_view["quantita_attuale"].sum())
+        val_view = float(df_view["valore_giacenza_attuale"].sum())
+        st.caption(f"Visualizzate **{len(df_view)}** schede · **{tot_bt_view}** bottiglie · Valore giacenza: **€ {val_view:,.2f}**")
 
-        st.download_button("📥 Esporta Vista in CSV (Excel)", data=df_view[colonne_tab].to_csv(index=False).encode("utf-8-sig"), file_name="situazione_parola_visione_catalogo.csv", mime="text/csv")
+        if vista_tipo == "Tabella Compatta":
+            colonne_mostra = [
+                "numero_sequenziale", "codice_cifrato", "codice_interno", "produttore", "nome_vino", "annata", "tipologia",
+                "grado_alcolico", "formato", "quantita_attuale", "prezzo_acquisto",
+                "valore_giacenza_attuale", "stanza", "scaffale", "ripiano", "finestra_beva"
+            ]
+            df_tab = df_view[colonne_mostra].rename(columns={
+                "numero_sequenziale": "N° Seq.",
+                "codice_cifrato": "Cod. Fascia",
+                "codice_interno": "Barcode",
+                "produttore": "Produttore",
+                "nome_vino": "Vino",
+                "annata": "Annata",
+                "tipologia": "Tipologia",
+                "grado_alcolico": "Alcol %",
+                "formato": "Formato",
+                "quantita_attuale": "Giacenza",
+                "prezzo_acquisto": "Prezzo Acq. €",
+                "valore_giacenza_attuale": "Valore Giac. €",
+                "stanza": "Cantina",
+                "scaffale": "Scaffale",
+                "ripiano": "Ripiano",
+                "finestra_beva": "Stato Beva",
+            })
+            st.dataframe(df_tab, use_container_width=True, hide_index=True)
+        else:
+            for _, r in df_view.iterrows():
+                colore = TIPOLOGIE_COLORI.get(r["tipologia"], "#5E2129")
+                seq_html = f'<span class="badge-seq">N° {int(r["numero_sequenziale"])}</span>' if pd.notna(r["numero_sequenziale"]) else ""
+                cifr_html = f'<span class="badge-seq">{r["codice_cifrato"]}</span>'
+                alc_s = f"{r['grado_alcolico']}% Vol." if pd.notna(r["grado_alcolico"]) else "Alcol n.d."
+                pos_s = " · ".join(filter(None, [r["stanza"], r["scaffale"], r["ripiano"]]))
+                st.markdown(f"""
+                <div class="wine-card">
+                    {seq_html}
+                    {cifr_html}
+                    <span class="badge-tipologia" style="background-color:{colore};">{r['tipologia']}</span>
+                    <span style="font-size:0.8rem; color:#6B665F; margin-left:8px;">{r['codice_interno']} · {r['formato']} · {alc_s}</span>
+                    <h4 style="margin:6px 0 2px 0;">{r['produttore']} — {r['nome_vino']} ({r['annata']})</h4>
+                    <div style="font-size:0.88rem; color:#4A4640;">
+                        {r['denominazione'] or ''} {('· ' + r['vitigni']) if r['vitigni'] else ''}
+                    </div>
+                    <div style="margin-top:8px; font-size:0.85rem;">
+                        <strong>Giacenza:</strong> {int(r['quantita_attuale'])} bt. &nbsp;|&nbsp;
+                        <strong>Prezzo acquisto:</strong> € {r['prezzo_acquisto']:.2f} &nbsp;|&nbsp;
+                        <strong>Valore:</strong> € {r['valore_giacenza_attuale']:.2f} &nbsp;|&nbsp;
+                        <strong>Posizione:</strong> {pos_s or 'n.d.'}
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
 
-with tab_categorie:
-    st.subheader("Aggiungi Nuova Categoria")
-    col_add, col_list = st.columns([1, 1.3], gap="large")
-    with col_add:
-        with st.form("form_nuova_categoria", clear_on_submit=True):
-            macro_scelta = st.selectbox("Macro-categoria esistente", options=sorted(list(TASSONOMIA.keys())))
-            nuova_macro = st.text_input("Oppure NUOVA Macro-categoria", placeholder="Lascia vuoto per usare quella sopra")
-            nuova_sotto = st.text_input("Nome Sotto-categoria *", placeholder="Es. Musica, Fotografia...")
-            nuova_sigla = st.text_input("Sigla (3 lettere) *", max_chars=4, placeholder="Es. MUS, FOT...")
-            if st.form_submit_button("➕ Aggiungi Categoria", type="primary", use_container_width=True):
-                m_fin = nuova_macro.strip() or macro_scelta
-                s_fin = nuova_sotto.strip()
-                sig_fin = "".join([c for c in nuova_sigla.strip().upper() if c.isalpha()])
-                if not s_fin or len(sig_fin) < 2:
-                    st.error("Inserisci sotto-categoria e sigla (2-4 lettere).")
+# ============================================================================
+# 4. INSERIMENTO NUOVO VINO / PRODUTTORE (SINGOLA BOTTIGLIA PER NUMERO SEQ.)
+# ============================================================================
+elif sezione == "Nuovo Vino / Produttore":
+    st.subheader("Registrazione in Archivio")
+    tab_vino, tab_prod = st.tabs(["1. Nuove Bottiglie in Cantina", "2. Nuovo Produttore"])
+
+    with tab_prod:
+        with st.form("form_nuovo_produttore", clear_on_submit=True):
+            p_nome = st.text_input("Nome Produttore *")
+            c1, c2, c3 = st.columns(3)
+            p_paese = c1.text_input("Paese", value="Italia")
+            p_regione = c2.text_input("Regione / Zona")
+            p_comune = c3.text_input("Comune")
+            p_filosofia = st.multiselect("Approccio produttivo", FILOSOFIE_LISTA)
+            p_sito = st.text_input("Sito Web")
+            p_note = st.text_area("Note sul produttore")
+            if st.form_submit_button("Salva Produttore", type="primary"):
+                if not p_nome.strip():
+                    st.error("Il nome del produttore è obbligatorio.")
                 else:
                     try:
-                        supabase.table("categorie").insert({"macro_categoria": m_fin, "sotto_categoria": s_fin, "sigla": sig_fin}).execute()
-                        st.success(f"Creata **{m_fin} → {s_fin}** (`{sig_fin}-001`).")
+                        supabase.table("produttori").insert({
+                            "nome": p_nome.strip(),
+                            "paese": p_paese.strip() or "Italia",
+                            "regione": p_regione.strip() or None,
+                            "comune": p_comune.strip() or None,
+                            "filosofia": p_filosofia or None,
+                            "sito_web": p_sito.strip() or None,
+                            "note": p_note.strip() or None,
+                        }).execute()
+                        st.success(f"Produttore **{p_nome}** salvato correttamente.")
+                        st.rerun()
+                    except Exception as e:
+                        if "23505" in str(e) or "produttori_nome_key" in str(e):
+                            st.warning(f"Il produttore **{p_nome}** è già presente in archivio. Selezionalo direttamente nella scheda **1. Nuove Bottiglie in Cantina**.")
+                        else:
+                            st.error(f"Errore durante il salvataggio: {e}")
+
+    with tab_vino:
+        df_prod = carica_produttori()
+        if df_prod.empty:
+            st.warning("Prima di inserire un vino, registra almeno un produttore nella scheda **2. Nuovo Produttore**.")
+        else:
+            prossimo_seq = 1
+            if not df_cat.empty and df_cat["numero_sequenziale"].notna().any():
+                prossimo_seq = int(df_cat["numero_sequenziale"].max()) + 1
+
+            mappa_prod = {f"{r['nome']} ({r['regione'] or r['paese']})": r for _, r in df_prod.iterrows()}
+            with st.form("form_nuovo_vino", clear_on_submit=True):
+                st.markdown("**Dati dell'Etichetta**")
+                v_prod_label = st.selectbox("Produttore *", list(mappa_prod.keys()))
+                c1, c2, c3 = st.columns([2, 1, 1])
+                v_nome = c1.text_input("Nome del Vino *")
+                v_tipologia = c2.selectbox("Tipologia *", TIPOLOGIE_LISTA)
+                v_denom = c3.text_input("Denominazione (DOC, IGT...)")
+
+                c4, c5 = st.columns([2, 1])
+                v_vitigni = c4.text_input("Vitigni e percentuali")
+                v_ean = c5.text_input("Codice EAN Commerciale (opzionale)")
+                v_note_vin = st.text_input("Note di vinificazione / affinamento")
+
+                st.divider()
+                st.markdown("**Dati delle Bottiglie (ogni bottiglia riceverà numero progressivo e barcode dedicato)**")
+                l0, l1, l2, l3, l4 = st.columns(5)
+                v_seq = l0.number_input("N° Sequenziale Iniziale *", min_value=1, value=prossimo_seq, step=1)
+                v_annata = l1.text_input("Annata * (es. 2021 o S.A.)", value="2022")
+                v_formato = l2.selectbox("Formato", FORMATI_LISTA, index=2)
+                v_alcol = l3.number_input("Grado Alcolico (% Vol.)", min_value=0.0, max_value=25.0, value=13.0, step=0.5)
+                v_finestra = l4.selectbox("Finestra di Beva", FINESTRE_BEVA)
+
+                q1, q2, q3 = st.columns(3)
+                v_qta = q1.number_input("Numero Bottiglie Uguali *", min_value=1, value=1, step=1, help="Es. inserendo 6 partendo dal N° 1, verranno create 6 bottiglie singole numerate da 1 a 6.")
+                v_prezzo = q2.number_input("Prezzo di Acquisto Unitario (€) *", min_value=0.0, value=0.0, step=1.0)
+                v_prov = q3.text_input("Provenienza / Fornitore")
+
+                p1, p2, p3 = st.columns(3)
+                v_stanza = p1.text_input("Stanza / Cantina", value="Cantina Principale")
+                v_scaffale = p2.text_input("Scaffale / Mobile")
+                v_ripiano = p3.text_input("Ripiano / Cassetta")
+
+                if st.form_submit_button("Registra Bottiglie Singole in Cantina", type="primary"):
+                    if not v_nome.strip() or not v_annata.strip():
+                        st.error("Nome del vino e annata sono obbligatori.")
+                    else:
+                        try:
+                            prod_row = mappa_prod[v_prod_label]
+                            prod_id = int(prod_row["id"])
+                            esistente = (
+                                supabase.table("etichette")
+                                .select("id, denominazione")
+                                .eq("produttore_id", prod_id)
+                                .eq("nome_vino", v_nome.strip())
+                                .execute()
+                            )
+                            if esistente.data:
+                                etichetta_id = esistente.data[0]["id"]
+                                denom_effettiva = v_denom.strip() or esistente.data[0].get("denominazione") or ""
+                            else:
+                                ins_et = supabase.table("etichette").insert({
+                                    "produttore_id": prod_id,
+                                    "nome_vino": v_nome.strip(),
+                                    "denominazione": v_denom.strip() or None,
+                                    "tipologia": v_tipologia,
+                                    "vitigni": v_vitigni.strip() or None,
+                                    "codice_ean": v_ean.strip() or None,
+                                    "note_vinificazione": v_note_vin.strip() or None,
+                                }).execute()
+                                etichetta_id = ins_et.data[0]["id"]
+                                denom_effettiva = v_denom.strip()
+
+                            cod_cifrato_nuovo = calcola_codice_cifrato(v_prezzo, v_annata)
+                            etichette_create = []
+
+                            for i in range(int(v_qta)):
+                                seq_corrente = int(v_seq) + i
+                                ins_lotto = supabase.table("lotti_cantina").insert({
+                                    "etichetta_id": etichetta_id,
+                                    "numero_sequenziale": seq_corrente,
+                                    "annata": v_annata.strip(),
+                                    "formato": v_formato,
+                                    "grado_alcolico": float(v_alcol) if v_alcol > 0 else None,
+                                    "stanza": v_stanza.strip() or "Cantina Principale",
+                                    "scaffale": v_scaffale.strip() or None,
+                                    "ripiano": v_ripiano.strip() or None,
+                                    "quantita_attuale": 0,
+                                    "prezzo_acquisto": float(v_prezzo),
+                                    "provenienza": v_prov.strip() or None,
+                                    "finestra_beva": v_finestra,
+                                }).execute()
+                                lotto_id = ins_lotto.data[0]["id"]
+                                cod_generato = ins_lotto.data[0]["codice_interno"]
+
+                                registra_movimento(lotto_id, "CARICO", 1, date.today(), f"Carico iniziale ({v_prov or 'archivio'})")
+                                etichette_create.append({
+                                    "codice_sfv": cod_generato,
+                                    "num_seq": seq_corrente,
+                                    "produttore": prod_row["nome"],
+                                    "nome_vino": v_nome.strip(),
+                                    "denominazione": denom_effettiva,
+                                    "annata": v_annata.strip(),
+                                    "prezzo_acquisto": float(v_prezzo),
+                                    "formato": v_formato,
+                                    "cod_cifrato": cod_cifrato_nuovo,
+                                })
+
+                            st.session_state["ultime_etichette"] = etichette_create
+                            if len(etichette_create) == 1:
+                                item0 = etichette_create[0]
+                                st.success(
+                                    f"Registrata bottiglia **N° {item0['num_seq']} — {v_nome} ({v_annata})** · "
+                                    f"Codice Cifrato: **{cod_cifrato_nuovo}** · Barcode: **{item0['codice_sfv']}**"
+                                )
+                            else:
+                                seq_inizio = etichette_create[0]["num_seq"]
+                                seq_fine = etichette_create[-1]["num_seq"]
+                                st.success(
+                                    f"Registrate **{len(etichette_create)} bottiglie singole** (dal **N° {seq_inizio}** al **N° {seq_fine}**) "
+                                    f"di **{v_nome} ({v_annata})** · Codice Cifrato: **{cod_cifrato_nuovo}**"
+                                )
+                        except Exception as e:
+                            st.error(f"Errore durante la registrazione: {e}")
+
+            if "ultime_etichette" in st.session_state and st.session_state["ultime_etichette"]:
+                lista_ue = st.session_state["ultime_etichette"]
+                imgs_nuove = [
+                    genera_etichetta_niimbot(
+                        codice_sfv=ue["codice_sfv"],
+                        num_seq=ue["num_seq"],
+                        produttore=ue["produttore"],
+                        nome_vino=ue["nome_vino"],
+                        denominazione=ue.get("denominazione", ""),
+                        annata=ue["annata"],
+                        prezzo_acquisto=ue["prezzo_acquisto"],
+                        formato=ue["formato"],
+                    )
+                    for ue in lista_ue
+                ]
+
+                st.divider()
+                st.markdown(f"**Stampa Etichette ({len(lista_ue)}) — Scegli se stampare subito o in differita**")
+                col_s1, col_s2 = st.columns([2, 1])
+                with col_s1:
+                    label_btn = (
+                        f"Stampa subito tutte le {len(lista_ue)} Etichette (50×30 mm)"
+                        if len(lista_ue) > 1
+                        else "Stampa subito l'Etichetta (50×30 mm)"
+                    )
+                    mostra_pulsante_stampa(imgs_nuove, label_btn)
+                with col_s2:
+                    if st.button("Rimanda a dopo (Stampa in differita)", use_container_width=True):
+                        st.session_state.pop("ultime_etichette", None)
+                        st.info("Etichette salvate in archivio: potrai stamparle quando vuoi in **Banco Laser → Stampa Etichette**.")
+                        st.rerun()
+
+                cols_grid = st.columns(min(3, len(lista_ue)))
+                for idx, (ue, img_nuova) in enumerate(zip(lista_ue, imgs_nuove)):
+                    with cols_grid[idx % 3]:
+                        st.image(img_nuova, caption=f"N° {ue['num_seq']} · {ue['codice_sfv']}")
+                        if len(lista_ue) > 1:
+                            mostra_pulsante_stampa([img_nuova], f"Stampa solo N° {ue['num_seq']}")
+
+# ============================================================================
+# 5. GESTIONE & MODIFICA SCHEDE
+# ============================================================================
+elif sezione == "Gestione & Modifica Schede":
+    st.subheader("Modifica o Eliminazione Schede Esistenti")
+    tab_mod_lotto, tab_mod_et, tab_mod_prod = st.tabs([
+        "1. Bottiglie / Lotti in Cantina",
+        "2. Etichette / Vini",
+        "3. Produttori",
+    ])
+
+    with tab_mod_lotto:
+        if df_cat.empty:
+            st.info("Nessuna bottiglia registrata.")
+        else:
+            opzioni_lotti = {}
+            for _, r in df_cat.iterrows():
+                seq_s = int(r["numero_sequenziale"]) if pd.notna(r["numero_sequenziale"]) else "-"
+                cifr_s = calcola_codice_cifrato(r["prezzo_acquisto"], r["annata"])
+                chiave = f"N° {seq_s} | {cifr_s} | {r['codice_interno']} | {r['produttore']} — {r['nome_vino']} [{r['formato']}]"
+                opzioni_lotti[chiave] = r
+
+            scelta_l = st.selectbox("Seleziona la bottiglia/lotto da modificare", list(opzioni_lotti.keys()))
+            lotto_sel = opzioni_lotti[scelta_l]
+            lid = int(lotto_sel["lotto_id"])
+
+            with st.form(f"edit_lotto_{lid}"):
+                st.caption(f"Barcode: **{lotto_sel['codice_interno']}** · Codice Cifrato attuale: **{calcola_codice_cifrato(lotto_sel['prezzo_acquisto'], lotto_sel['annata'])}** · Giacenza: **{int(lotto_sel['quantita_attuale'])} bt.**")
+                c0, c1, c2, c3, c4 = st.columns(5)
+                val_seq = int(lotto_sel["numero_sequenziale"]) if pd.notna(lotto_sel["numero_sequenziale"]) else 1
+                new_seq = c0.number_input("Numero Sequenziale", min_value=1, value=val_seq, step=1)
+                new_annata = c1.text_input("Annata *", value=str(lotto_sel["annata"]))
+                idx_fmt = FORMATI_LISTA.index(lotto_sel["formato"]) if lotto_sel["formato"] in FORMATI_LISTA else 2
+                new_formato = c2.selectbox("Formato", FORMATI_LISTA, index=idx_fmt)
+                val_alcol = float(lotto_sel["grado_alcolico"]) if pd.notna(lotto_sel["grado_alcolico"]) else 0.0
+                new_alcol = c3.number_input("Grado Alcolico (% Vol.)", min_value=0.0, max_value=25.0, value=val_alcol, step=0.5)
+                idx_fin = FINESTRE_BEVA.index(lotto_sel["finestra_beva"]) if lotto_sel["finestra_beva"] in FINESTRE_BEVA else 0
+                new_finestra = c4.selectbox("Finestra di Beva", FINESTRE_BEVA, index=idx_fin)
+
+                q1, q2, q3 = st.columns(3)
+                new_qta = q1.number_input("Correggi Giacenza Attuale (bt.)", min_value=0, value=int(lotto_sel["quantita_attuale"]), step=1)
+                new_prezzo = q2.number_input("Prezzo Acquisto Unitario (€)", min_value=0.0, value=float(lotto_sel["prezzo_acquisto"]), step=1.0)
+                new_prov = q3.text_input("Provenienza / Fornitore", value=lotto_sel["provenienza"] or "")
+
+                p1, p2, p3 = st.columns(3)
+                new_stanza = p1.text_input("Stanza / Cantina", value=lotto_sel["stanza"] or "")
+                new_scaffale = p2.text_input("Scaffale / Mobile", value=lotto_sel["scaffale"] or "")
+                new_ripiano = p3.text_input("Ripiano / Cassetta", value=lotto_sel["ripiano"] or "")
+
+                if st.form_submit_button("Salva Modifiche", type="primary"):
+                    if not new_annata.strip():
+                        st.error("L'annata è obbligatoria.")
+                    else:
+                        try:
+                            supabase.table("lotti_cantina").update({
+                                "numero_sequenziale": int(new_seq),
+                                "annata": new_annata.strip(),
+                                "formato": new_formato,
+                                "grado_alcolico": float(new_alcol) if new_alcol > 0 else None,
+                                "finestra_beva": new_finestra,
+                                "quantita_attuale": int(new_qta),
+                                "prezzo_acquisto": float(new_prezzo),
+                                "provenienza": new_prov.strip() or None,
+                                "stanza": new_stanza.strip() or "Cantina Principale",
+                                "scaffale": new_scaffale.strip() or None,
+                                "ripiano": new_ripiano.strip() or None,
+                            }).eq("id", lid).execute()
+                            st.success("Modifiche salvate correttamente.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Errore durante l'aggiornamento: {e}")
+
+            with st.expander("Zona pericolosa — Elimina questa scheda"):
+                st.warning("L'eliminazione rimuoverà definitivamente questa bottiglia e tutti i suoi movimenti storici.")
+                conferma_del_l = st.checkbox("Confermo di voler eliminare definitivamente questa scheda", key=f"chk_del_l_{lid}")
+                if st.button("Elimina Scheda", key=f"btn_del_l_{lid}", disabled=not conferma_del_l):
+                    try:
+                        supabase.table("movimenti").delete().eq("lotto_id", lid).execute()
+                        supabase.table("lotti_cantina").delete().eq("id", lid).execute()
+                        st.success("Scheda eliminata.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Impossibile eliminare la scheda: {e}")
+
+    with tab_mod_et:
+        df_et = carica_etichette()
+        if df_et.empty:
+            st.info("Nessuna etichetta registrata.")
+        else:
+            opzioni_et = {
+                f"{r['produttore']} — {r['nome_vino']} ({r['tipologia']})": r
+                for _, r in df_et.iterrows()
+            }
+            scelta_e = st.selectbox("Seleziona l'etichetta da modificare", list(opzioni_et.keys()))
+            et_sel = opzioni_et[scelta_e]
+            eid = int(et_sel["id"])
+
+            with st.form(f"edit_et_{eid}"):
+                c1, c2, c3 = st.columns([2, 1, 1])
+                e_nome = c1.text_input("Nome del Vino *", value=et_sel["nome_vino"])
+                idx_tip = TIPOLOGIE_LISTA.index(et_sel["tipologia"]) if et_sel["tipologia"] in TIPOLOGIE_LISTA else 0
+                e_tip = c2.selectbox("Tipologia *", TIPOLOGIE_LISTA, index=idx_tip)
+                e_denom = c3.text_input("Denominazione", value=et_sel["denominazione"])
+
+                c4, c5 = st.columns([2, 1])
+                e_vit = c4.text_input("Vitigni e percentuali", value=et_sel["vitigni"])
+                e_ean = c5.text_input("Codice EAN Commerciale (puoi sparare col laser qui)", value=et_sel["codice_ean"])
+                e_note = st.text_input("Note di vinificazione / affinamento", value=et_sel["note_vinificazione"])
+
+                if st.form_submit_button("Salva Modifiche Etichetta", type="primary"):
+                    if not e_nome.strip():
+                        st.error("Il nome del vino è obbligatorio.")
+                    else:
+                        try:
+                            supabase.table("etichette").update({
+                                "nome_vino": e_nome.strip(),
+                                "tipologia": e_tip,
+                                "denominazione": e_denom.strip() or None,
+                                "vitigni": e_vit.strip() or None,
+                                "codice_ean": e_ean.strip() or None,
+                                "note_vinificazione": e_note.strip() or None,
+                            }).eq("id", eid).execute()
+                            st.success("Etichetta aggiornata correttamente.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Errore durante l'aggiornamento: {e}")
+
+            with st.expander("Zona pericolosa — Elimina questa etichetta"):
+                st.caption("Nota: puoi eliminare un'etichetta solo se non ha più bottiglie/lotti collegati.")
+                conferma_del_e = st.checkbox("Confermo di voler eliminare questa etichetta", key=f"chk_del_e_{eid}")
+                if st.button("Elimina Etichetta", key=f"btn_del_e_{eid}", disabled=not conferma_del_e):
+                    try:
+                        supabase.table("etichette").delete().eq("id", eid).execute()
+                        st.success("Etichetta eliminata.")
                         st.rerun()
                     except Exception:
-                        st.error(f"Sigla `{sig_fin}` già esistente.")
-    with col_list:
-        st.markdown("#### Categorie Attive")
-        if RIGHE_CATEGORIE:
-            st.dataframe(pd.DataFrame(RIGHE_CATEGORIE)[["macro_categoria", "sotto_categoria", "sigla"]], use_container_width=True, hide_index=True, column_config={"macro_categoria": "Macro-categoria", "sotto_categoria": "Sotto-categoria", "sigla": "Sigla"})
+                        st.error("Impossibile eliminare: esistono ancora bottiglie collegate a questo vino. Elimina prima le relative schede.")
+
+    with tab_mod_prod:
+        df_pr = carica_produttori()
+        if df_pr.empty:
+            st.info("Nessun produttore registrato.")
+        else:
+            opzioni_pr = {
+                f"{r['nome']} ({r['regione'] or r['paese'] or 'n.d.'})": r
+                for _, r in df_pr.iterrows()
+            }
+            scelta_p = st.selectbox("Seleziona il produttore da modificare", list(opzioni_pr.keys()))
+            pr_sel = opzioni_pr[scelta_p]
+            pid = int(pr_sel["id"])
+
+            with st.form(f"edit_prod_{pid}"):
+                pr_nome = st.text_input("Nome Produttore *", value=pr_sel["nome"])
+                c1, c2, c3 = st.columns(3)
+                pr_paese = c1.text_input("Paese", value=pr_sel["paese"] or "")
+                pr_regione = c2.text_input("Regione / Zona", value=pr_sel["regione"] or "")
+                pr_comune = c3.text_input("Comune", value=pr_sel["comune"] or "")
+                fil_corrente = [f for f in (pr_sel["filosofia"] or []) if f in FILOSOFIE_LISTA]
+                pr_fil = st.multiselect("Approccio produttivo", FILOSOFIE_LISTA, default=fil_corrente)
+                pr_sito = st.text_input("Sito Web", value=pr_sel["sito_web"] or "")
+                pr_note = st.text_area("Note sul produttore", value=pr_sel["note"] or "")
+
+                if st.form_submit_button("Salva Modifiche Produttore", type="primary"):
+                    if not pr_nome.strip():
+                        st.error("Il nome del produttore è obbligatorio.")
+                    else:
+                        try:
+                            supabase.table("produttori").update({
+                                "nome": pr_nome.strip(),
+                                "paese": pr_paese.strip() or "Italia",
+                                "regione": pr_regione.strip() or None,
+                                "comune": pr_comune.strip() or None,
+                                "filosofia": pr_fil or None,
+                                "sito_web": pr_sito.strip() or None,
+                                "note": pr_note.strip() or None,
+                            }).eq("id", pid).execute()
+                            st.success("Produttore aggiornato correttamente.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Errore durante l'aggiornamento: {e}")
+
+            with st.expander("Zona pericolosa — Elimina questo produttore"):
+                st.caption("Nota: puoi eliminare un produttore solo se non ha più etichette collegate.")
+                conferma_del_p = st.checkbox("Confermo di voler eliminare questo produttore", key=f"chk_del_p_{pid}")
+                if st.button("Elimina Produttore", key=f"btn_del_p_{pid}", disabled=not conferma_del_p):
+                    try:
+                        supabase.table("produttori").delete().eq("id", pid).execute()
+                        st.success("Produttore eliminato.")
+                        st.rerun()
+                    except Exception:
+                        st.error("Impossibile eliminare: esistono ancora vini collegati a questo produttore.")
+
+# ============================================================================
+# 6. QUADERNO DEGUSTAZIONI
+# ============================================================================
+elif sezione == "Quaderno Degustazioni":
+    st.subheader("Quaderno delle Degustazioni e Storico Movimenti")
+    df_mov = carica_movimenti()
+    if df_mov.empty:
+        st.info("Nessun movimento o degustazione ancora registrato.")
+    else:
+        solo_deg = st.checkbox("Mostra solo bottiglie stappate / degustazioni", value=True)
+        df_m_view = df_mov[df_mov["Tipo"] == "STAPPATA"] if solo_deg else df_mov
+        st.dataframe(df_m_view.drop(columns=["id"]), use_container_width=True, hide_index=True)
+
+        df_stappate = df_mov[df_mov["Tipo"] == "STAPPATA"]
+        if not df_stappate.empty:
+            st.divider()
+            st.subheader("Aggiungi / Modifica Note di Degustazione")
+            opzioni_deg = {}
+            for _, r in df_stappate.iterrows():
+                seq_s = int(r["N° Seq."]) if pd.notna(r["N° Seq."]) else "-"
+                chiave = f"{r['Data']} | N° {seq_s} | {r['Codice SFV']} | {r['Produttore']} — {r['Vino']} ({r['Annata']})"
+                opzioni_deg[chiave] = r
+
+            scelta_deg = st.selectbox("Seleziona la bottiglia bevuta", list(opzioni_deg.keys()))
+            row_deg = opzioni_deg[scelta_deg]
+            mid = int(row_deg["id"])
+
+            with st.form(f"edit_deg_{mid}"):
+                d_init = date.fromisoformat(str(row_deg["Data"])) if row_deg["Data"] else date.today()
+                c1, c2, c3 = st.columns([1, 2, 1])
+                e_data = c1.date_input("Data degustazione", value=d_init)
+                e_occ = c2.text_input("Occasione / Compagnia", value=row_deg["Occasione"] or "")
+                v_init = int(row_deg["Valutazione"]) if pd.notna(row_deg["Valutazione"]) else 0
+                e_val = c3.number_input("Valutazione (50-100, 0 = nessuna)", min_value=0, max_value=100, value=v_init)
+                e_note = st.text_area("Note di degustazione", value=row_deg["Note"] or "")
+                if st.form_submit_button("Salva Note Degustazione", type="primary"):
+                    aggiorna_movimento(mid, e_data, e_occ, e_val if e_val >= 50 else None, e_note)
+                    st.success("Note di degustazione aggiornate.")
+                    st.rerun()
+
+# ============================================================================
+# 7. ESPORTAZIONE & BACKUP
+# ============================================================================
+elif sezione == "Esportazione & Backup":
+    st.subheader("Esportazione Dati e Backup")
+    st.write("Scarica in qualsiasi momento una copia completa dell'archivio in formato Excel o CSV.")
+
+    if not df_cat.empty:
+        df_exp = df_cat.copy()
+        df_exp["codice_cifrato"] = df_exp.apply(lambda r: calcola_codice_cifrato(r["prezzo_acquisto"], r["annata"]), axis=1)
+        c1, c2 = st.columns(2)
+        with c1:
+            csv_data = df_exp.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="Scarica Catalogo Completo (CSV)",
+                data=csv_data,
+                file_name=f"SFV_Catalogo_{date.today().isoformat()}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with c2:
+            excel_buffer = io.BytesIO()
+            df_mov = carica_movimenti()
+            with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+                df_exp.to_excel(writer, sheet_name="Catalogo_Cantina", index=False)
+                if not df_mov.empty:
+                    df_mov.to_excel(writer, sheet_name="Movimenti_Degustazioni", index=False)
+            excel_buffer.seek(0)
+            st.download_button(
+                label="Scarica Archivio Completo Multi-Foglio (Excel .xlsx)",
+                data=excel_buffer.getvalue(),
+                file_name=f"SFV_Archivio_{date.today().isoformat()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+    else:
+        st.info("Nessun dato disponibile per l'esportazione.")
