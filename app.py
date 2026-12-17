@@ -513,6 +513,7 @@ def carica_movimenti() -> pd.DataFrame:
         produttore = etichetta.get("produttori") or {}
         righe.append({
             "id": m["id"],
+            "lotto_id": m["lotto_id"],
             "Data": m["data_movimento"],
             "Tipo": m["tipo_movimento"],
             "Quantità": m["quantita"],
@@ -548,6 +549,81 @@ def aggiorna_movimento(mov_id: int, data_mov: date, occasione: str = "", valutaz
         "note_degustazione": note.strip() or None,
     }
     supabase.table("movimenti").update(payload).eq("id", int(mov_id)).execute()
+
+def mostra_scheda_modificabile(row, key_prefix: str):
+    """Form completo per aprire e modificare sempre sia la bottiglia (lotto) sia l'etichetta (vino)."""
+    lid = int(row["lotto_id"])
+    eid = int(row["etichetta_id"])
+    cod_cifr = calcola_codice_cifrato(row["prezzo_acquisto"], row["annata"])
+    st.caption(
+        f"Barcode: **{row['codice_interno']}** · Codice Cifrato: **{cod_cifr}** · "
+        f"Giacenza: **{int(row['quantita_attuale'])} bt.**"
+    )
+
+    with st.form(f"form_scheda_{key_prefix}_{lid}"):
+        st.markdown("**Dati Vino / Etichetta**")
+        e1, e2, e3 = st.columns([2, 1, 1])
+        new_nome = e1.text_input("Nome del Vino *", value=str(row.get("nome_vino") or ""), key=f"nm_{key_prefix}_{lid}")
+        idx_tip = TIPOLOGIE_LISTA.index(row["tipologia"]) if row.get("tipologia") in TIPOLOGIE_LISTA else 0
+        new_tip = e2.selectbox("Tipologia *", TIPOLOGIE_LISTA, index=idx_tip, key=f"tp_{key_prefix}_{lid}")
+        new_denom = e3.text_input("Denominazione", value=str(row.get("denominazione") or ""), key=f"dn_{key_prefix}_{lid}")
+
+        e4, e5 = st.columns([2, 1])
+        new_vit = e4.text_input("Vitigni", value=str(row.get("vitigni") or ""), key=f"vt_{key_prefix}_{lid}")
+        new_ean = e5.text_input("Codice EAN Commerciale", value=str(row.get("codice_ean") or ""), key=f"ea_{key_prefix}_{lid}")
+
+        st.markdown("**Dati Bottiglia / Lotto**")
+        c0, c1, c2, c3, c4 = st.columns(5)
+        val_seq = int(row["numero_sequenziale"]) if pd.notna(row.get("numero_sequenziale")) else 1
+        new_seq = c0.number_input("N° Sequenziale", min_value=1, value=val_seq, step=1, key=f"sq_{key_prefix}_{lid}")
+        new_annata = c1.text_input("Annata *", value=str(row.get("annata") or ""), key=f"an_{key_prefix}_{lid}")
+        idx_fmt = FORMATI_LISTA.index(row["formato"]) if row.get("formato") in FORMATI_LISTA else 2
+        new_formato = c2.selectbox("Formato", FORMATI_LISTA, index=idx_fmt, key=f"fm_{key_prefix}_{lid}")
+        val_alcol = float(row["grado_alcolico"]) if pd.notna(row.get("grado_alcolico")) else 0.0
+        new_alcol = c3.number_input("Alcol (% Vol.)", min_value=0.0, max_value=25.0, value=val_alcol, step=0.5, key=f"al_{key_prefix}_{lid}")
+        idx_fin = FINESTRE_BEVA.index(row["finestra_beva"]) if row.get("finestra_beva") in FINESTRE_BEVA else 0
+        new_finestra = c4.selectbox("Finestra di Beva", FINESTRE_BEVA, index=idx_fin, key=f"fn_{key_prefix}_{lid}")
+
+        q1, q2, q3 = st.columns(3)
+        new_qta = q1.number_input("Giacenza Attuale (bt.)", min_value=0, value=int(row["quantita_attuale"]), step=1, key=f"qt_{key_prefix}_{lid}")
+        new_prezzo = q2.number_input("Prezzo Acquisto (€)", min_value=0.0, value=float(row["prezzo_acquisto"] or 0.0), step=1.0, key=f"pr_{key_prefix}_{lid}")
+        new_prov = q3.text_input("Provenienza / Fornitore", value=str(row.get("provenienza") or ""), key=f"pv_{key_prefix}_{lid}")
+
+        p1, p2, p3 = st.columns(3)
+        new_stanza = p1.text_input("Stanza / Cantina", value=str(row.get("stanza") or ""), key=f"st_{key_prefix}_{lid}")
+        new_scaffale = p2.text_input("Scaffale / Mobile", value=str(row.get("scaffale") or ""), key=f"sc_{key_prefix}_{lid}")
+        new_ripiano = p3.text_input("Ripiano / Cassetta", value=str(row.get("ripiano") or ""), key=f"rp_{key_prefix}_{lid}")
+
+        if st.form_submit_button("Salva Modifiche Scheda", type="primary"):
+            if not new_nome.strip() or not new_annata.strip():
+                st.error("Nome del vino e annata sono obbligatori.")
+            else:
+                try:
+                    supabase.table("etichette").update({
+                        "nome_vino": new_nome.strip(),
+                        "tipologia": new_tip,
+                        "denominazione": new_denom.strip() or None,
+                        "vitigni": new_vit.strip() or None,
+                        "codice_ean": new_ean.strip() or None,
+                    }).eq("id", eid).execute()
+
+                    supabase.table("lotti_cantina").update({
+                        "numero_sequenziale": int(new_seq),
+                        "annata": new_annata.strip(),
+                        "formato": new_formato,
+                        "grado_alcolico": float(new_alcol) if new_alcol > 0 else None,
+                        "finestra_beva": new_finestra,
+                        "quantita_attuale": int(new_qta),
+                        "prezzo_acquisto": float(new_prezzo),
+                        "provenienza": new_prov.strip() or None,
+                        "stanza": new_stanza.strip() or "Cantina Principale",
+                        "scaffale": new_scaffale.strip() or None,
+                        "ripiano": new_ripiano.strip() or None,
+                    }).eq("id", lid).execute()
+                    st.success("Scheda aggiornata correttamente.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Errore durante il salvataggio: {e}")
 
 # ============================================================================
 # SIDEBAR E TESTATA
@@ -755,6 +831,9 @@ elif sezione == "Banco Laser":
                                             st.success("Movimento e note salvati.")
                                             st.rerun()
 
+                        with st.expander("Apri / Modifica Scheda Bottiglia e Vino"):
+                            mostra_scheda_modificabile(row, f"laser_{row['lotto_id']}")
+
     st.divider()
     st.subheader("Stampa Etichette (50×30 mm) — In Differita / Ristampa")
     st.caption("Seleziona una singola bottiglia o un blocco di bottiglie e invia direttamente alla finestra di stampa del sistema (1 etichetta per pagina 50×30 mm).")
@@ -887,7 +966,24 @@ elif sezione == "Catalogo Cantina":
                 "ripiano": "Ripiano",
                 "finestra_beva": "Stato Beva",
             })
-            st.dataframe(df_tab, use_container_width=True, hide_index=True)
+            st.caption("Clicca sulla casella a sinistra di una riga per aprire e modificare subito la scheda:")
+            df_view_reset = df_view.reset_index(drop=True)
+            sel_ev = st.dataframe(
+                df_tab.reset_index(drop=True),
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+            )
+            righe_sel = sel_ev.selection.rows if sel_ev and sel_ev.selection else []
+            if righe_sel:
+                riga_aperta = df_view_reset.iloc[righe_sel[0]]
+                with st.expander(
+                    f"Scheda aperta: N° {int(riga_aperta['numero_sequenziale']) if pd.notna(riga_aperta['numero_sequenziale']) else '-'} — "
+                    f"{riga_aperta['produttore']} · {riga_aperta['nome_vino']} ({riga_aperta['annata']})",
+                    expanded=True,
+                ):
+                    mostra_scheda_modificabile(riga_aperta, "cat_tab")
         else:
             for _, r in df_view.iterrows():
                 colore = TIPOLOGIE_COLORI.get(r["tipologia"], "#5E2129")
@@ -913,6 +1009,8 @@ elif sezione == "Catalogo Cantina":
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
+                with st.expander(f"Apri / Modifica Scheda — N° {int(r['numero_sequenziale']) if pd.notna(r['numero_sequenziale']) else '-'} ({r['codice_interno']})"):
+                    mostra_scheda_modificabile(r, f"cat_card_{r['lotto_id']}")
 
 # ============================================================================
 # 4. INSERIMENTO NUOVO VINO / PRODUTTORE (SINGOLA BOTTIGLIA PER NUMERO SEQ.)
@@ -1312,41 +1410,62 @@ elif sezione == "Gestione & Modifica Schede":
 # 6. QUADERNO DEGUSTAZIONI
 # ============================================================================
 elif sezione == "Quaderno Degustazioni":
-    st.subheader("Quaderno delle Degustazioni e Storico Movimenti")
+    st.subheader("Quaderno delle Degustazioni e Storico Movimenti (Ingresso / Uscita)")
     df_mov = carica_movimenti()
     if df_mov.empty:
         st.info("Nessun movimento o degustazione ancora registrato.")
     else:
-        solo_deg = st.checkbox("Mostra solo bottiglie stappate / degustazioni", value=True)
-        df_m_view = df_mov[df_mov["Tipo"] == "STAPPATA"] if solo_deg else df_mov
-        st.dataframe(df_m_view.drop(columns=["id"]), use_container_width=True, hide_index=True)
+        filtro_mov = st.radio(
+            "Filtra movimenti",
+            ["Tutti (Ingresso + Uscita)", "Solo Uscita (Stappate / Cessioni)", "Solo Ingresso (Carichi)"],
+            horizontal=True,
+        )
+        if filtro_mov == "Solo Uscita (Stappate / Cessioni)":
+            df_m_view = df_mov[df_mov["Tipo"].isin(["STAPPATA", "CESSIONE"])].reset_index(drop=True)
+        elif filtro_mov == "Solo Ingresso (Carichi)":
+            df_m_view = df_mov[df_mov["Tipo"] == "CARICO"].reset_index(drop=True)
+        else:
+            df_m_view = df_mov.reset_index(drop=True)
 
-        df_stappate = df_mov[df_mov["Tipo"] == "STAPPATA"]
-        if not df_stappate.empty:
-            st.divider()
-            st.subheader("Aggiungi / Modifica Note di Degustazione")
-            opzioni_deg = {}
-            for _, r in df_stappate.iterrows():
-                seq_s = int(r["N° Seq."]) if pd.notna(r["N° Seq."]) else "-"
-                chiave = f"{r['Data']} | N° {seq_s} | {r['Codice SFV']} | {r['Produttore']} — {r['Vino']} ({r['Annata']})"
-                opzioni_deg[chiave] = r
+        st.caption("Clicca sulla casella a sinistra di una riga per aprire e modificare sia il movimento/note sia la scheda del vino:")
+        cols_drop = [c for c in ["id", "lotto_id"] if c in df_m_view.columns]
+        sel_mov = st.dataframe(
+            df_m_view.drop(columns=cols_drop),
+            use_container_width=True,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+        )
 
-            scelta_deg = st.selectbox("Seleziona la bottiglia bevuta", list(opzioni_deg.keys()))
-            row_deg = opzioni_deg[scelta_deg]
+        righe_mov_sel = sel_mov.selection.rows if sel_mov and sel_mov.selection else []
+        if righe_mov_sel:
+            row_deg = df_m_view.iloc[righe_mov_sel[0]]
             mid = int(row_deg["id"])
+            lid_mov = int(row_deg["lotto_id"])
 
-            with st.form(f"edit_deg_{mid}"):
-                d_init = date.fromisoformat(str(row_deg["Data"])) if row_deg["Data"] else date.today()
-                c1, c2, c3 = st.columns([1, 2, 1])
-                e_data = c1.date_input("Data degustazione", value=d_init)
-                e_occ = c2.text_input("Occasione / Compagnia", value=row_deg["Occasione"] or "")
-                v_init = int(row_deg["Valutazione"]) if pd.notna(row_deg["Valutazione"]) else 0
-                e_val = c3.number_input("Valutazione (50-100, 0 = nessuna)", min_value=0, max_value=100, value=v_init)
-                e_note = st.text_area("Note di degustazione", value=row_deg["Note"] or "")
-                if st.form_submit_button("Salva Note Degustazione", type="primary"):
-                    aggiorna_movimento(mid, e_data, e_occ, e_val if e_val >= 50 else None, e_note)
-                    st.success("Note di degustazione aggiornate.")
-                    st.rerun()
+            tab_m_note, tab_m_scheda = st.tabs(["1. Modifica Movimento / Note Degustazione", "2. Apri / Modifica Scheda Bottiglia e Vino"])
+            with tab_m_note:
+                with st.form(f"edit_deg_{mid}"):
+                    st.caption(f"Movimento: **{row_deg['Tipo']}** · {row_deg['Produttore']} — {row_deg['Vino']} ({row_deg['Annata']})")
+                    d_init = date.fromisoformat(str(row_deg["Data"])) if row_deg["Data"] else date.today()
+                    c1, c2, c3 = st.columns([1, 2, 1])
+                    e_data = c1.date_input("Data", value=d_init)
+                    e_occ = c2.text_input("Occasione / Compagnia / Nota carico", value=row_deg["Occasione"] or "")
+                    v_init = int(row_deg["Valutazione"]) if pd.notna(row_deg["Valutazione"]) else 0
+                    e_val = c3.number_input("Valutazione (50-100, 0 = nessuna)", min_value=0, max_value=100, value=v_init)
+                    e_note = st.text_area("Note di degustazione / osservazioni", value=row_deg["Note"] or "")
+                    if st.form_submit_button("Salva Movimento e Note", type="primary"):
+                        aggiorna_movimento(mid, e_data, e_occ, e_val if e_val >= 50 else None, e_note)
+                        st.success("Movimento e note aggiornati.")
+                        st.rerun()
+
+            with tab_m_scheda:
+                if not df_cat.empty:
+                    match_lot = df_cat[df_cat["lotto_id"] == lid_mov]
+                    if not match_lot.empty:
+                        mostra_scheda_modificabile(match_lot.iloc[0], f"quad_{mid}")
+                    else:
+                        st.info("Scheda bottiglia non più presente in archivio.")
 
 # ============================================================================
 # 7. ESPORTAZIONE & BACKUP
