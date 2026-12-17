@@ -966,24 +966,26 @@ elif sezione == "Catalogo Cantina":
                 "ripiano": "Ripiano",
                 "finestra_beva": "Stato Beva",
             })
-            st.caption("Clicca sulla casella a sinistra di una riga per aprire e modificare subito la scheda:")
             df_view_reset = df_view.reset_index(drop=True)
-            sel_ev = st.dataframe(
+            st.dataframe(
                 df_tab.reset_index(drop=True),
                 use_container_width=True,
                 hide_index=True,
-                on_select="rerun",
-                selection_mode="single-row",
             )
-            righe_sel = sel_ev.selection.rows if sel_ev and sel_ev.selection else []
-            if righe_sel:
-                riga_aperta = df_view_reset.iloc[righe_sel[0]]
-                with st.expander(
-                    f"Scheda aperta: N° {int(riga_aperta['numero_sequenziale']) if pd.notna(riga_aperta['numero_sequenziale']) else '-'} — "
-                    f"{riga_aperta['produttore']} · {riga_aperta['nome_vino']} ({riga_aperta['annata']})",
-                    expanded=True,
-                ):
-                    mostra_scheda_modificabile(riga_aperta, "cat_tab")
+            st.divider()
+            st.markdown("### ✏️ Apri e Modifica una Scheda dal Catalogo")
+            opzioni_cat = {"— Seleziona una bottiglia da aprire e modificare —": None}
+            for idx_r, r_c in df_view_reset.iterrows():
+                seq_s = int(r_c["numero_sequenziale"]) if pd.notna(r_c["numero_sequenziale"]) else "-"
+                stato_s = "IN CANTINA" if int(r_c["quantita_attuale"]) > 0 else "BEVUTA / USCITA"
+                lbl_c = f"N° {seq_s} | {r_c['codice_interno']} | {r_c['produttore']} — {r_c['nome_vino']} ({r_c['annata']}) [{stato_s}]"
+                opzioni_cat[lbl_c] = idx_r
+
+            scelta_cat = st.selectbox("Scegli la bottiglia", list(opzioni_cat.keys()), key="sel_cat_mod")
+            if opzioni_cat[scelta_cat] is not None:
+                riga_aperta = df_view_reset.iloc[opzioni_cat[scelta_cat]]
+                with st.container(border=True):
+                    mostra_scheda_modificabile(riga_aperta, f"cat_tab_{int(riga_aperta['lotto_id'])}")
         else:
             for _, r in df_view.iterrows():
                 colore = TIPOLOGIE_COLORI.get(r["tipologia"], "#5E2129")
@@ -1427,19 +1429,24 @@ elif sezione == "Quaderno Degustazioni":
         else:
             df_m_view = df_mov.reset_index(drop=True)
 
-        st.caption("Clicca sulla casella a sinistra di una riga per aprire e modificare sia il movimento/note sia la scheda del vino:")
         cols_drop = [c for c in ["id", "lotto_id"] if c in df_m_view.columns]
-        sel_mov = st.dataframe(
+        st.dataframe(
             df_m_view.drop(columns=cols_drop),
             use_container_width=True,
             hide_index=True,
-            on_select="rerun",
-            selection_mode="single-row",
         )
 
-        righe_mov_sel = sel_mov.selection.rows if sel_mov and sel_mov.selection else []
-        if righe_mov_sel:
-            row_deg = df_m_view.iloc[righe_mov_sel[0]]
+        st.divider()
+        st.markdown("### ✏️ Apri e Modifica Movimento, Note o Scheda Vino")
+        opzioni_mov = {"— Seleziona un movimento (ingresso o uscita) da aprire —": None}
+        for idx_m, r_m in df_m_view.iterrows():
+            seq_s = int(r_m["N° Seq."]) if pd.notna(r_m["N° Seq."]) else "-"
+            lbl_m = f"{r_m['Data']} | {r_m['Tipo']} | N° {seq_s} | {r_m['Codice SFV']} | {r_m['Produttore']} — {r_m['Vino']} ({r_m['Annata']})"
+            opzioni_mov[lbl_m] = idx_m
+
+        scelta_mov = st.selectbox("Scegli la bottiglia / movimento", list(opzioni_mov.keys()), key="sel_quad_mod")
+        if opzioni_mov[scelta_mov] is not None:
+            row_deg = df_m_view.iloc[opzioni_mov[scelta_mov]]
             mid = int(row_deg["id"])
             lid_mov = int(row_deg["lotto_id"])
 
