@@ -1,4 +1,261 @@
-# 4. ISBNsearch.org
+import streamlit as st
+import streamlit.components.v1 as components
+import requests
+import pandas as pd
+import qrcode
+import barcode
+from barcode.writer import ImageWriter
+from bs4 import BeautifulSoup
+import base64
+import re
+from io import BytesIO
+from supabase import create_client, Client
+
+st.set_page_config(
+    page_title="situazione parola visione — Catalogo",
+    page_icon="📚",
+    layout="wide"
+)
+
+st.markdown("""
+<style>
+.stApp { background-color: #F8F7F4 !important; color: #111111 !important; }
+label, p, span, div, .stMarkdown,
+.stSelectbox label, .stTextInput label,
+.stNumberInput label, .stTextArea label { color: #111111 !important; }
+div[data-baseweb="select"] > div, input, textarea {
+    background-color: #FFFFFF !important;
+    color: #111111 !important;
+    border: 1px solid #999999 !important;
+}
+div[data-baseweb="select"] span,
+ul[role="listbox"], ul[role="listbox"] li {
+    background-color: #FFFFFF !important;
+    color: #111111 !important;
+}
+ul[role="listbox"] li:hover {
+    background-color: #ECEAE4 !important;
+    color: #000000 !important;
+}
+button[data-baseweb="tab"] { color: #111111 !important; font-weight: 600 !important; }
+button[data-baseweb="tab"][aria-selected="true"] {
+    color: #9E2A2B !important;
+    border-bottom-color: #9E2A2B !important;
+}
+button[kind="primary"] {
+    background-color: #9E2A2B !important;
+    color: #FFFFFF !important;
+    border: none !important;
+}
+button[kind="primary"] p, button[kind="primary"] span { color: #FFFFFF !important; }
+button[kind="secondary"] {
+    background-color: #FFFFFF !important;
+    color: #111111 !important;
+    border: 1px solid #111111 !important;
+}
+.header-box {
+    border-bottom: 2px solid #111111;
+    padding-bottom: 10px;
+    margin-bottom: 20px;
+}
+.header-title {
+    font-size: 2.1rem;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    margin: 0;
+    line-height: 1.1;
+    color: #111111 !important;
+}
+.header-sub {
+    font-size: 1.05rem;
+    font-style: italic;
+    color: #9E2A2B !important;
+    margin-top: 4px;
+}
+.session-card {
+    background-color: #FFFFFF;
+    border: 1px solid #DCDAD3;
+    border-left: 4px solid #9E2A2B;
+    padding: 10px 12px;
+    border-radius: 4px;
+    margin-bottom: 8px;
+    color: #111111 !important;
+}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown(
+    '<div class="header-box">'
+    '<div class="header-title">situazione parola visione</div>'
+    '<div class="header-sub">inquieta, necessaria, sovversiva</div>'
+    '</div>',
+    unsafe_allow_html=True
+)
+
+
+@st.cache_resource
+def init_supabase() -> Client:
+    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+
+
+try:
+    supabase = init_supabase()
+except Exception:
+    st.error("Errore connessione Supabase. Verifica i Secrets.")
+    st.stop()
+
+TASSONOMIA_FALLBACK = {"Letteratura & Altro": {"Altro": "ALT"}}
+STATI_LETTURA = ["Da leggere", "In lettura", "Letto", "Consultazione"]
+
+HEADERS_WEB = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7"
+}
+
+
+def carica_tassonomia():
+    try:
+        res = (
+            supabase.table("categorie")
+            .select("*")
+            .order("macro_categoria")
+            .order("sotto_categoria")
+            .execute()
+        )
+        if not res.data:
+            return TASSONOMIA_FALLBACK, []
+        tass = {}
+        for r in res.data:
+            tass.setdefault(r["macro_categoria"], {})[r["sotto_categoria"]] = r["sigla"]
+        return tass, res.data
+    except Exception:
+        return TASSONOMIA_FALLBACK, []
+
+
+TASSONOMIA, RIGHE_CATEGORIE = carica_tassonomia()
+
+
+def imposta_autofocus():
+    components.html(
+        """<script>
+        const doc = window.parent.document;
+        setTimeout(() => {
+            for (let inp of doc.querySelectorAll('input[type="text"]')) {
+                if (inp.placeholder && inp.placeholder.includes("Spara")) {
+                    inp.focus();
+                    break;
+                }
+            }
+        }, 150);
+        </script>""",
+        height=0
+    )
+
+
+def calcola_prossimo_codice(macro: str, sotto: str) -> str:
+    sigla = (
+        TASSONOMIA.get(macro, {}).get(sotto)
+        or "".join([c for c in sotto.upper() if c.isalpha()])[:3]
+        or "LIB"
+    )
+    try:
+        res = (
+            supabase.table("biblioteca")
+            .select("codice_collocazione")
+            .like("codice_collocazione", f"{sigla}-%")
+            .execute()
+        )
+        numeri = [
+            int(r["codice_collocazione"].split("-")[1])
+            for r in res.data
+            if "-" in r.get("codice_collocazione", "")
+            and r["codice_collocazione"].split("-")[1].isdigit()
+        ]
+        prossimo = max(numeri) + 1 if numeri else 1
+    except Exception:
+        prossimo = 1
+    return f"{sigla}-{prossimo:03d}"
+
+
+def cerca_libro_da_isbn(isbn: str):
+    isbn_p = isbn.strip().replace("-", "").replace(" ", "")
+    dati = {
+        "isbn": isbn_p,
+        "titolo": "",
+        "autore": "",
+        "editore": "",
+        "anno": "",
+        "pagine": 0,
+        "prezzo": 0.0,
+        "copertina_url": "",
+        "fonte": ""
+    }
+
+    # 1. Google Books API
+    try:
+        res = requests.get(f"https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn_p}", timeout=5)
+        if res.status_code == 200 and res.json().get("items"):
+            item = res.json()["items"][0]
+            info, sale = item.get("volumeInfo", {}), item.get("saleInfo", {})
+            tit = info.get("title", "")
+            if tit:
+                dati["titolo"] = tit
+                dati["autore"] = ", ".join(info.get("authors", []))
+                dati["editore"] = info.get("publisher", "")
+                dati["anno"] = info.get("publishedDate", "")[:4]
+                dati["pagine"] = info.get("pageCount", 0)
+                dati["copertina_url"] = info.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://")
+                dati["prezzo"] = float(sale.get("retailPrice", {}).get("amount", 0.0))
+                dati["fonte"] = "Google Books"
+                return dati
+    except Exception:
+        pass
+
+    # 2. OpenLibrary API
+    try:
+        res_ol = requests.get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn_p}&format=json&jscmd=data", timeout=5)
+        if res_ol.status_code == 200:
+            ol = res_ol.json().get(f"ISBN:{isbn_p}", {})
+            if ol and ol.get("title"):
+                dati["titolo"] = ol.get("title", "")
+                dati["autore"] = ", ".join([a.get("name", "") for a in ol.get("authors", [])])
+                dati["editore"] = ", ".join([p.get("name", "") for p in ol.get("publishers", [])])
+                dati["anno"] = str(ol.get("publish_date", ""))[-4:]
+                dati["pagine"] = ol.get("number_of_pages", 0)
+                dati["copertina_url"] = ol.get("cover", {}).get("medium", "")
+                dati["fonte"] = "OpenLibrary"
+                return dati
+    except Exception:
+        pass
+
+    # 3. OPAC SBN (Servizio Bibliotecario Nazionale)
+    try:
+        sbn_url = f"https://opac.sbn.it/o/opac-api/titles-search-post?core=sbn&item:5032:BID={isbn_p}&full-text-search={isbn_p}"
+        res_sbn = requests.get(sbn_url, headers=HEADERS_WEB, timeout=6)
+        if res_sbn.status_code == 200:
+            records = res_sbn.json().get("briefRecords", [])
+            if records:
+                rec = records[0]
+                tit_raw = rec.get("title", "").split("/")[0].strip()
+                aut_raw = rec.get("author", "").strip()
+                pub_raw = rec.get("publication", "")
+                anno_m = re.search(r"\b(19\d{2}|20\d{2})\b", pub_raw)
+                ed_clean = pub_raw.split(":")[-1].split(",")[0].strip() if ":" in pub_raw else pub_raw
+                if tit_raw:
+                    dati["titolo"] = tit_raw
+                    dati["autore"] = aut_raw
+                    dati["editore"] = ed_clean
+                    dati["anno"] = anno_m.group(1) if anno_m else ""
+                    dati["fonte"] = "OPAC SBN (Catalogo Nazionale)"
+                    return dati
+    except Exception:
+        pass
+
+    # 4. ISBNsearch.org
     try:
         res_is = requests.get(f"https://isbnsearch.org/isbn/{isbn_p}", headers=HEADERS_WEB, timeout=6)
         if res_is.status_code == 200:
@@ -26,6 +283,7 @@
         pass
 
     return dati
+
 
 def cerca_libri_da_testo(query: str):
     risultati = []
@@ -92,11 +350,13 @@ def cerca_libri_da_testo(query: str):
 
     return risultati[:8]
 
+
 def genera_barcode_b64(codice: str) -> str:
     cod_bar = barcode.get_barcode_class("code128")(codice, writer=ImageWriter())
     buf = BytesIO()
     cod_bar.write(buf, options={"module_width": 0.28, "module_height": 7.5, "quiet_zone": 1.5, "write_text": False})
     return base64.b64encode(buf.getvalue()).decode()
+
 
 def genera_qr_b64(codice: str) -> str:
     qr = qrcode.QRCode(box_size=4, border=0)
@@ -106,9 +366,18 @@ def genera_qr_b64(codice: str) -> str:
     qr.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode()
 
-for k, v in [("libro_corrente", None), ("risultati_testo", []), ("coda_sessione", []), ("messaggio_ricerca", ""), ("campo_ricerca_val", ""), ("pulisci_ricerca", False)]:
+
+for k, v in [
+    ("libro_corrente", None),
+    ("risultati_testo", []),
+    ("coda_sessione", []),
+    ("messaggio_ricerca", ""),
+    ("campo_ricerca_val", ""),
+    ("pulisci_ricerca", False)
+]:
     if k not in st.session_state:
         st.session_state[k] = v
+
 
 def esegui_ricerca():
     q_clean = st.session_state.campo_ricerca_val.strip()
@@ -138,7 +407,13 @@ def esegui_ricerca():
         st.session_state.risultati_testo = risultati
         st.session_state.messaggio_ricerca = f"Trovati **{len(risultati)}** risultati per '{q_clean}'." if risultati else f"Nessun libro trovato per '{q_clean}'."
 
-tab_scan, tab_etichette, tab_archivio, tab_categorie = st.tabs(["🔫 Acquisizione Rapida", "🏷️ Stampa Etichette (50×30 mm)", "📖 Archivio & Analisi", "⚙️ Gestione Categorie"])
+
+tab_scan, tab_etichette, tab_archivio, tab_categorie = st.tabs([
+    "🔫 Acquisizione Rapida",
+    "🏷️ Stampa Etichette (50×30 mm)",
+    "📖 Archivio & Analisi",
+    "⚙️ Gestione Categorie"
+])
 
 with tab_scan:
     if st.session_state.pulisci_ricerca:
@@ -147,7 +422,13 @@ with tab_scan:
 
     col_b1, col_b2, col_b3 = st.columns([2.6, 0.7, 1])
     with col_b1:
-        st.text_input("Ricerca", key="campo_ricerca_val", placeholder="Spara o digita ISBN, oppure Titolo/Autore e Invio...", label_visibility="collapsed", on_change=esegui_ricerca)
+        st.text_input(
+            "Ricerca",
+            key="campo_ricerca_val",
+            placeholder="Spara o digita ISBN, oppure Titolo/Autore e Invio...",
+            label_visibility="collapsed",
+            on_change=esegui_ricerca
+        )
     with col_b2:
         if st.button("🔍 Cerca", use_container_width=True):
             esegui_ricerca()
@@ -159,7 +440,12 @@ with tab_scan:
             st.session_state.risultati_testo = []
             st.session_state.messaggio_ricerca = ""
             st.session_state.pulisci_ricerca = True
-            st.session_state.libro_corrente = {"isbn": "", "titolo": "", "autore": "", "editore": "", "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": "", "macro_categoria": m0, "sotto_categoria": s0, "stato_lettura": "Da leggere", "scaffale": "", "note_lettura": ""}
+            st.session_state.libro_corrente = {
+                "isbn": "", "titolo": "", "autore": "", "editore": "",
+                "anno": "", "pagine": 0, "prezzo": 0.0, "copertina_url": "",
+                "macro_categoria": m0, "sotto_categoria": s0,
+                "stato_lettura": "Da leggere", "scaffale": "", "note_lettura": ""
+            }
             st.rerun()
 
     if st.session_state.messaggio_ricerca:
@@ -169,7 +455,11 @@ with tab_scan:
         st.markdown("#### Risultati trovati online:")
         for idx, item in enumerate(st.session_state.risultati_testo):
             rc1, rc2 = st.columns([4, 1])
-            rc1.markdown(f"**{item['titolo']}** — {item['autore']} ({item['editore']}, {item['anno']}) · ISBN: `{item['isbn'] or 'N/D'}` · *[{item.get('fonte', '')}]*")
+            rc1.markdown(
+                f"**{item['titolo']}** — {item['autore']} "
+                f"({item['editore']}, {item['anno']}) · "
+                f"ISBN: `{item['isbn'] or 'N/D'}` · *[{item.get('fonte', '')}]*"
+            )
             if rc2.button("Seleziona", key=f"sel_{idx}", use_container_width=True):
                 st.session_state.libro_corrente = item
                 st.session_state.risultati_testo = []
@@ -226,13 +516,32 @@ with tab_scan:
                         if not titolo.strip() or not cod_col.strip():
                             st.error("Titolo e Codice Collocazione obbligatori.")
                         else:
-                            rec = {"codice_collocazione": cod_col.strip().upper(), "isbn": isbn_val.strip() or None, "titolo": titolo.strip(), "autore": autore.strip(), "editore": editore.strip(), "anno": anno.strip(), "pagine": int(libro.get("pagine") or 0), "macro_categoria": macro_sel, "sotto_categoria": sotto_sel, "prezzo_copertina": prezzo, "stato_lettura": stato_let, "scaffale": scaffale.strip(), "note_lettura": note.strip(), "copertina_url": libro.get("copertina_url", ""), "etichetta_stampata": False}
+                            rec = {
+                                "codice_collocazione": cod_col.strip().upper(),
+                                "isbn": isbn_val.strip() or None,
+                                "titolo": titolo.strip(),
+                                "autore": autore.strip(),
+                                "editore": editore.strip(),
+                                "anno": anno.strip(),
+                                "pagine": int(libro.get("pagine") or 0),
+                                "macro_categoria": macro_sel,
+                                "sotto_categoria": sotto_sel,
+                                "prezzo_copertina": prezzo,
+                                "stato_lettura": stato_let,
+                                "scaffale": scaffale.strip(),
+                                "note_lettura": note.strip(),
+                                "copertina_url": libro.get("copertina_url", ""),
+                                "etichetta_stampata": False
+                            }
                             try:
                                 if libro.get("id"):
                                     supabase.table("biblioteca").update(rec).eq("id", libro["id"]).execute()
                                 else:
                                     supabase.table("biblioteca").insert(rec).execute()
-                                st.session_state.coda_sessione = [rec] + [x for x in st.session_state.coda_sessione if x["codice_collocazione"] != rec["codice_collocazione"]]
+                                st.session_state.coda_sessione = [rec] + [
+                                    x for x in st.session_state.coda_sessione
+                                    if x["codice_collocazione"] != rec["codice_collocazione"]
+                                ]
                                 st.session_state.libro_corrente = None
                                 st.session_state.messaggio_ricerca = ""
                                 st.rerun()
@@ -247,7 +556,14 @@ with tab_scan:
             st.caption("Nessun volume registrato in questa sessione.")
         else:
             for item in st.session_state.coda_sessione[:10]:
-                st.markdown(f'<div class="session-card"><strong>{item["codice_collocazione"]}</strong> · <small>{item["sotto_categoria"]}</small><br><span>{item["titolo"]}</span><br><small style="color:#555;">{item["autore"]} — € {item["prezzo_copertina"]:.2f}</small></div>', unsafe_allow_html=True)
+                st.markdown(
+                    f'<div class="session-card">'
+                    f'<strong>{item["codice_collocazione"]}</strong> · <small>{item["sotto_categoria"]}</small><br>'
+                    f'<span>{item["titolo"]}</span><br>'
+                    f'<small style="color:#555;">{item["autore"]} — € {item["prezzo_copertina"]:.2f}</small>'
+                    f'</div>',
+                    unsafe_allow_html=True
+                )
 
 with tab_etichette:
     st.subheader("Centro Stampa Etichette Termiche (50 × 30 mm)")
@@ -379,7 +695,25 @@ with tab_archivio:
             df_view = df_view[df_view["stato_lettura"].isin(f_stato)]
 
         colonne_tab = ["codice_collocazione", "macro_categoria", "sotto_categoria", "titolo", "autore", "editore", "anno", "prezzo_copertina", "stato_lettura", "scaffale", "note_lettura", "isbn"]
-        st.dataframe(df_view[colonne_tab], use_container_width=True, hide_index=True, column_config={"codice_collocazione": "Codice", "macro_categoria": "Macro", "sotto_categoria": "Categoria", "titolo": "Titolo", "autore": "Autore", "editore": "Editore", "anno": "Anno", "prezzo_copertina": st.column_config.NumberColumn("Prezzo", format="€ %.2f"), "stato_lettura": "Stato", "scaffale": "Scaffale", "note_lettura": "Note", "isbn": "ISBN"})
+        st.dataframe(
+            df_view[colonne_tab],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "codice_collocazione": "Codice",
+                "macro_categoria": "Macro",
+                "sotto_categoria": "Categoria",
+                "titolo": "Titolo",
+                "autore": "Autore",
+                "editore": "Editore",
+                "anno": "Anno",
+                "prezzo_copertina": st.column_config.NumberColumn("Prezzo", format="€ %.2f"),
+                "stato_lettura": "Stato",
+                "scaffale": "Scaffale",
+                "note_lettura": "Note",
+                "isbn": "ISBN"
+            }
+        )
 
         st.divider()
         a1, a2, a3 = st.columns([2, 1, 1])
@@ -395,7 +729,12 @@ with tab_archivio:
                 supabase.table("biblioteca").delete().eq("codice_collocazione", cod_sel).execute()
                 st.rerun()
 
-        st.download_button("📥 Esporta Vista in CSV (Excel)", data=df_view[colonne_tab].to_csv(index=False).encode("utf-8-sig"), file_name="situazione_parola_visione_catalogo.csv", mime="text/csv")
+        st.download_button(
+            "📥 Esporta Vista in CSV (Excel)",
+            data=df_view[colonne_tab].to_csv(index=False).encode("utf-8-sig"),
+            file_name="situazione_parola_visione_catalogo.csv",
+            mime="text/csv"
+        )
 
 with tab_categorie:
     st.subheader("Aggiungi Nuova Categoria")
@@ -414,7 +753,11 @@ with tab_categorie:
                     st.error("Inserisci sotto-categoria e sigla (2-4 lettere).")
                 else:
                     try:
-                        supabase.table("categorie").insert({"macro_categoria": m_fin, "sotto_categoria": s_fin, "sigla": sig_fin}).execute()
+                        supabase.table("categorie").insert({
+                            "macro_categoria": m_fin,
+                            "sotto_categoria": s_fin,
+                            "sigla": sig_fin
+                        }).execute()
                         st.success(f"Creata **{m_fin} → {s_fin}** (`{sig_fin}-001`).")
                         st.rerun()
                     except Exception:
@@ -422,4 +765,13 @@ with tab_categorie:
     with col_list:
         st.markdown("#### Categorie Attive")
         if RIGHE_CATEGORIE:
-            st.dataframe(pd.DataFrame(RIGHE_CATEGORIE)[["macro_categoria", "sotto_categoria", "sigla"]], use_container_width=True, hide_index=True, column_config={"macro_categoria": "Macro-categoria", "sotto_categoria": "Sotto-categoria", "sigla": "Sigla"})
+            st.dataframe(
+                pd.DataFrame(RIGHE_CATEGORIE)[["macro_categoria", "sotto_categoria", "sigla"]],
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "macro_categoria": "Macro-categoria",
+                    "sotto_categoria": "Sotto-categoria",
+                    "sigla": "Sigla"
+                }
+            )
